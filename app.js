@@ -1,7 +1,7 @@
 import { prepare, replay, applyAttempt, buildSession, computeProbs, simulateExam, progress, analyze, diagnose, neighbors,
   examExtra, requeue, trainNN, unresolvedErrors, nnWeight, frequentErrors } from './engine.js';
 import { MLP } from './nn.js';
-import { shuffle, pct, DAY } from './util.js';
+import { shuffle, pct, DAY, tokens } from './util.js';
 import { store } from './store.js';
 import * as AI from './ai.js';
 
@@ -22,9 +22,11 @@ const ICON = {
   grid: I('<rect x="3" y="3" width="7" height="7" rx="2"/><rect x="14" y="3" width="7" height="7" rx="2"/><rect x="3" y="14" width="7" height="7" rx="2"/><rect x="14" y="14" width="7" height="7" rx="2"/>'),
   check: I('<path d="M5 12.5l4.5 4.5L19 7.5"/>'),
   cross: I('<path d="M6 6l12 12M18 6L6 18"/>'),
+  cards: I('<rect x="3" y="7" width="13" height="14" rx="3"/><path d="M8 7V6a2 2 0 012-2h9a2 2 0 012 2v9a2 2 0 01-2 2h-1"/>'),
+  timer: I('<circle cx="12" cy="13.5" r="7.5"/><path d="M12 9.5v4l2.5 2M9.5 2.5h5"/>'),
   spark: I('<path d="M12 3l1.8 5.2L19 10l-5.2 1.8L12 17l-1.8-5.2L5 10l5.2-1.8zM19 16l.8 2.2L22 19l-2.2.8L19 22l-.8-2.2L16 19l2.2-.8z"/>'),
 };
-const MODE = { freq: 'f', freqx: 'f', smart: 's', diag: 'd', topic: 't', errors: 'e', review: 'r', ticket: 'k', exam: 'x' };
+const MODE = { cards: 'c', cardtest: 'c', blitz: 'b', freq: 'f', freqx: 'f', smart: 's', diag: 'd', topic: 't', errors: 'e', review: 'r', ticket: 'k', exam: 'x' };
 const A = { settings: store.settings(), ctx: null, st: null, log: [], nn: null, cache: {}, sel: null, training: false };
 let R = null; // текущая сессия
 
@@ -34,12 +36,16 @@ const DEF_ACC = { dark: '#c8f65d', light: '#3f9d00', classic: '#4c8dff' };
 const ACCENTS = [['#c8f65d', 'Лайм'], ['#ff3d77', 'Малина'], ['#4c8dff', 'Синий'], ['#ffa23d', 'Оранжевый'], ['#2fd1b0', 'Бирюзовый'], ['#a07bff', 'Фиолетовый']];
 const lum = (h) => { const [r, g, b] = [1, 3, 5].map((i) => parseInt(h.slice(i, i + 2), 16) / 255).map((v) => (v <= 0.03928 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4)); return 0.2126 * r + 0.7152 * g + 0.0722 * b; };
 const shade = (h, k) => '#' + [1, 3, 5].map((i) => Math.round(Math.min(255, Math.max(0, parseInt(h.slice(i, i + 2), 16) * (1 + k)))).toString(16).padStart(2, '0')).join('');
+const THEME_SURF = { dark: '28,32,41', light: '255,255,255', classic: '36,42,53' }, THEME_GLASS = { dark: 40, light: 28, classic: 22 };
 function applyStyle() {
   const st = A.settings, root = document.documentElement, acc = st.accent || DEF_ACC[st.theme] || DEF_ACC.dark;
   root.dataset.theme = st.theme;
-  root.style.setProperty('--accent', acc); root.style.setProperty('--accent2', shade(acc, -0.28));
+  root.style.setProperty('--accent', acc); root.style.setProperty('--accent2', shade(acc, -0.28)); root.style.setProperty('--accent-hi', shade(acc, 0.22));
   root.style.setProperty('--btnt', lum(acc) > 0.38 ? '#0b0e12' : '#fff');
-  Object.assign(root.dataset, { icons: st.icons, blobs: st.blobs ? 'on' : 'off', pattern: st.pattern ? 'on' : 'off', radius: st.radius, fs: st.fs, anim: st.anim ? 'on' : 'off' });
+  root.style.setProperty('--vol', ((st.vol ?? 70) / 70).toFixed(2));
+  root.style.setProperty('--surface', THEME_SURF[st.theme] || THEME_SURF.dark);
+  root.style.setProperty('--op', (1 - (st.glass ?? THEME_GLASS[st.theme] ?? 40) / 100).toFixed(2));
+  Object.assign(root.dataset, { btngrad: st.btngrad === false ? 'off' : 'on', blobs: st.blobs ? 'on' : 'off', pattern: st.pattern ? 'on' : 'off', radius: st.radius, fs: st.fs, anim: st.anim ? 'on' : 'off' });
   document.querySelector('meta[name=theme-color]').content = { dark: '#0a0c10', light: '#f2f4f7', classic: '#1b1f27' }[st.theme];
 }
 const theme = applyStyle;
@@ -106,10 +112,30 @@ async function maybeTrain(force = false) {
 
 // ───────── навигация ─────────
 const TABS = [['home', 'Главная', 'home'], ['tickets', 'Билеты', 'ticket'], ['errors', 'Ошибки', 'err'], ['stats', 'Анализ', 'stats'], ['settings', 'Ещё', 'gear']];
+let tabCur = null;
 function renderTabs(cur) {
+  const nav = $('#tabs');
+  if (!nav.querySelector('.ind')) nav.innerHTML = TABS.map(([k, l, ic]) => `<a href="#/${k}" data-tab="${k}">${ICON[ic]}<span>${l}</span><i class="dot" hidden></i></a>`).join('') + '<b class="ind jump"></b>';
   const e = A.st ? unresolvedErrors(A.ctx, A.st, Date.now(), 60).length : 0;
-  $('#tabs').innerHTML = TABS.map(([k, l, ic]) => `<a href="#/${k}" class="${cur === k ? 'on' : ''}">${ICON[ic]}<span>${l}</span>${k === 'errors' && e ? `<i class="dot">${e > 99 ? '99+' : e}</i>` : ''}</a>`).join('');
+  const dot = nav.querySelector('[data-tab=errors] .dot'); dot.hidden = !e; dot.textContent = e > 99 ? '99+' : e;
+  nav.querySelectorAll('a').forEach((a) => a.classList.toggle('on', a.dataset.tab === cur));
+  moveInd(cur);
 }
+/** Полоска «перетекает» к новому разделу: сначала растягивается до него, затем сжимается. */
+function moveInd(cur) {
+  const nav = $('#tabs'), ind = nav.querySelector('.ind'), a = nav.querySelector(`[data-tab=${cur}]`);
+  if (!a || !a.offsetWidth) return;
+  const w = 22, left = a.offsetLeft + a.offsetWidth / 2 - w / 2;
+  if (tabCur === null || tabCur === cur || A.settings.anim === false) {
+    ind.classList.add('jump'); ind.style.left = left + 'px'; ind.style.width = w + 'px'; void ind.offsetWidth; ind.classList.remove('jump');
+  } else {
+    const from = parseFloat(ind.style.left) || left, lo = Math.min(from, left), hi = Math.max(from, left) + w;
+    ind.style.left = lo + 'px'; ind.style.width = (hi - lo) + 'px';
+    clearTimeout(moveInd._t); moveInd._t = setTimeout(() => { ind.style.left = left + 'px'; ind.style.width = w + 'px'; }, 150);
+  }
+  tabCur = cur;
+}
+window.addEventListener('resize', () => { if (tabCur) { const c = tabCur; tabCur = null; moveInd(c); } });
 function route() {
   if (!A.ctx) return;
   const name = (location.hash.replace('#/', '') || 'home').split('?')[0];
@@ -128,7 +154,7 @@ const VIEWS = {
     const cov = st.seen / ctx.N, conf = cov < 0.2 ? 'оценка пока грубая' : cov < 0.6 ? 'оценка средней точности' : 'оценка надёжная';
     const td = today(), goal = A.settings.goal, sk = streak();
     return `<div class="row sp"><div><h1>ПДД · тренажёр</h1><p class="muted small">Категории ${A.settings.cat === 'ab' ? 'A, B, M' : 'C, D'} · ${ctx.N} вопросов</p></div>
-      <span class="chip">${sk ? '<span class="flame">🔥</span> ' + sk + ' дн.' : 'начните серию'}</span></div>
+      <div class="row" style="gap:6px"><span class="chip" title="Опыт за блиц">Ур. ${Math.floor(Math.sqrt((A.settings.xp || 0) / 100)) + 1}</span><span class="chip">${sk ? '<span class="flame">🔥</span> ' + sk + ' дн.' : 'серия 0'}</span></div></div>
     <div class="card mt"><div class="row" style="gap:16px">${ring(first ? 0 : sim.pass, sim.pass > 0.75 ? 'var(--lime)' : sim.pass > 0.4 ? 'var(--orange)' : 'var(--rasp)')}
       <div class="grow"><b>Шанс сдать теорию</b><p class="muted small">${first ? 'Ответьте на 20 вопросов — алгоритм оценит ваш уровень.' : `В среднем ${sim.errors.toFixed(1)} ош. на билет · изучено ${pct(cov)}% базы · ${conf}`}</p></div></div>
       <button class="btn block mt" data-act="start" data-mode="${first ? 'diag' : 'smart'}">${first ? 'Пройти диагностику' : 'Умная тренировка'}</button></div>
@@ -137,11 +163,13 @@ const VIEWS = {
     <h2>Режимы</h2><div class="grid2">
       ${tile('c-lime', 'bolt', 'Умная тренировка', 'Подбор под ваши ошибки', 'start', 'data-mode="smart"')}
       ${tile('c-rasp', 'flag', 'Экзамен', '20 вопросов, 20 минут', 'exam')}
+      ${tile('c-teal', 'cards', 'Карточки', 'Вспомни → проверь себя', 'start', 'data-mode="cards"')}
+      ${tile('c-org', 'timer', 'Блиц', '12 секунд на вопрос, комбо', 'start', 'data-mode="blitz"')}
       ${tile('c-blue', 'ticket', 'Билеты', '40 официальных билетов', 'go', 'data-to="tickets"')}
       ${tile('c-teal', 'book', 'Темы', `${ctx.nT} разделов`, 'go', 'data-to="topics"')}
+      ${tile('c-rasp', 'err', 'Частые ошибки', 'Один билет из самых трудных', 'go', 'data-to="frequent"')}
       ${tile('c-org', 'err', 'Работа над ошибками', `${pg.errors} в очереди`, 'start', 'data-mode="errors"')}
       ${tile('c-blue', 'redo', 'Повторение', `${pg.due} пора освежить`, 'start', 'data-mode="review"')}
-      ${tile('c-rasp', 'err', 'Частые ошибки', 'Один билет из самых трудных', 'go', 'data-to="frequent"')}
       ${tile('c-lime', 'stats', 'Анализ', 'Слабые места и прогноз', 'go', 'data-to="stats"')}
     </div>`;
   },
@@ -219,7 +247,9 @@ const VIEWS = {
     <h2>Внешний вид</h2><div class="card">
       <label class="f" style="margin-top:0">Тема</label>${seg('theme', [['dark', 'Тёмная'], ['light', 'Светлая'], ['classic', 'Классика']])}
       <label class="f">Акцентный цвет</label><div class="sw">${ACCENTS.map(([c, n]) => `<button class="swb ${s.accent === c ? 'on' : ''}" style="background:${c}" data-act="accent" data-c="${c}" aria-label="${n}"></button>`).join('')}<label class="swb custom ${s.accent && !ACCENTS.some((a) => a[0] === s.accent) ? 'on' : ''}" aria-label="Свой цвет"><input type="color" data-accent value="${s.accent || DEF_ACC[s.theme]}"></label>${s.accent ? '<button class="btn small ghost" data-act="accent" data-c="">Сбросить</button>' : ''}</div>
-      <label class="f">Иконки</label>${seg('icons', [['3d', 'Объёмные'], ['flat', 'Плоские']])}
+      <label class="f">Объём иконок</label><div class="rng"><input type="range" min="0" max="100" value="${s.vol ?? 70}" data-range="vol"><output>${s.vol ?? 70}%</output></div>
+      <label class="f">Прозрачность блоков (размытие остаётся)</label><div class="rng"><input type="range" min="0" max="85" value="${s.glass ?? { dark: 40, light: 28, classic: 22 }[s.theme]}" data-range="glass"><output>${s.glass ?? { dark: 40, light: 28, classic: 22 }[s.theme]}%</output></div>
+      <label class="f">Градиент на кнопках</label>${seg('btngrad', [[true, 'Вкл'], [false, 'Выкл']])}
       <label class="f">Градиентный фон</label>${seg('blobs', [[true, 'Вкл'], [false, 'Выкл']])}
       <label class="f">Значки на фоне</label>${seg('pattern', [[true, 'Вкл'], [false, 'Выкл']])}
       <label class="f">Скругления</label>${seg('radius', [['s', 'Мелкие'], ['m', 'Средние'], ['l', 'Крупные']])}
@@ -240,22 +270,22 @@ const VIEWS = {
 function start(mode, o = {}) {
   if (!A.imgs) { toast('Загружаю картинки…'); A.imgP.then(() => start(mode, o)); return; }
   if (mode === 'smart' && A.st.glob.n < 20) mode = 'diag';
-  const size = o.size || 20, topic = o.topic ?? null, ticket = o.t || null;
+  const size = o.size || (mode === 'cards' || mode === 'blitz' ? 12 : 20), topic = o.topic ?? null, ticket = o.t || null;
   let list;
-  const bmode = mode === 'freqx' ? 'freq' : mode;
+  const bmode = mode === 'freqx' ? 'freq' : mode === 'blitz' ? 'smart' : mode;
   if (mode === 'exam') {
     const t = ticket || 1 + Math.floor(Math.random() * 40); list = A.ctx.tickets[t].slice(); o.t = t;
   } else list = buildSession(A.ctx, A.st, { mode: bmode, size, topic, ticket, pc: probs(), nn: A.nn, now: Date.now() });
   if (!list.length) return toast(mode.startsWith('freq') ? 'Пока нет ошибок для билета' : mode === 'errors' ? 'Неисправленных ошибок нет' : mode === 'review' ? 'Повторять пока нечего' : 'Нет подходящих вопросов');
-  R = { mode, topic, ticket: o.t || ticket, queue: list.map((ix) => ({ ix, rep: 0 })), cur: 0, rows: [], sid: store.nextSid(), answered: 0,
-    feedback: !['exam', 'freqx'].includes(mode), adaptive: !['ticket', 'exam', 'diag', 'freq', 'freqx'].includes(mode), shuffle: A.settings.shuffle && !['ticket', 'exam', 'freqx'].includes(mode),
-    phase: 'main', title: { smart: 'Умная тренировка', diag: 'Диагностика', topic: A.ctx.topics[topic] || '', errors: 'Работа над ошибками', freq: 'Билет частых ошибок', freqx: 'Частые ошибки · как экзамен', review: 'Повторение', ticket: `Билет ${ticket}`, exam: `Экзамен · билет ${o.t}` }[mode], mainLen: list.length };
+  R = { kind: mode === 'cards' ? 'cards' : 'mc', cardRes: {}, blitz: { combo: 0, best: 0, xp: 0, times: [] }, mode, topic, ticket: o.t || ticket, queue: list.map((ix) => ({ ix, rep: 0 })), cur: 0, rows: [], sid: store.nextSid(), answered: 0,
+    feedback: !['exam', 'freqx'].includes(mode), adaptive: !['ticket', 'exam', 'diag', 'freq', 'freqx', 'cards', 'blitz'].includes(mode), shuffle: A.settings.shuffle && !['ticket', 'exam', 'freqx'].includes(mode),
+    phase: 'main', title: { smart: 'Умная тренировка', diag: 'Диагностика', topic: A.ctx.topics[topic] || '', errors: 'Работа над ошибками', cards: 'Карточки', blitz: 'Блиц', freq: 'Билет частых ошибок', freqx: 'Частые ошибки · как экзамен', review: 'Повторение', ticket: `Билет ${ticket}`, exam: `Экзамен · билет ${o.t}` }[mode], mainLen: list.length };
   if (mode === 'exam' || mode === 'freqx') R.deadline = Date.now() + 20 * 60000;
   $('#run').hidden = false; $('#tabs').hidden = true; document.body.style.overflow = 'hidden';
-  R.timer = setInterval(tick, 500); showQ();
+  R.timer = setInterval(tick, 500); R.kind === 'cards' ? showCard() : showQ();
 }
 function closeRun(goHome = true) {
-  if (R) clearInterval(R.timer);
+  if (R) { clearInterval(R.timer); clearTimeout(R.qTimer); }
   R = null; $('#run').hidden = true; $('#tabs').hidden = false; document.body.style.overflow = '';
   store.flush(A.log); maybeTrain(); if (goHome) route();
 }
@@ -276,23 +306,54 @@ function showQ() {
   R.shownAt = Date.now(); R.locked = false;
   const total = R.queue.length, label = it.similarTo !== undefined ? 'Похожий вопрос — проверка понимания' : it.rep ? 'Повторим ещё раз' : '';
   shell(`<div class="qa"><div class="row sp small muted"><span>${esc(R.title)}${R.phase === 'extra' ? ' · дополнительные' : ''}</span><span>${R.cur + 1} / ${total}</span></div>
+    ${R.mode === 'blitz' ? `<div class="qt"><i style="animation-duration:12s"></i></div><div class="row sp"><span class="pill" id="pill">×${R.blitz.combo}</span><span class="pill" id="xpp">${R.blitz.xp} XP</span></div>` : ''}
     ${label ? `<span class="chip on" style="margin-top:8px">${label}</span>` : ''}
     ${u.im ? `<img class="qimg" src="${A.imgs[u.im] || ''}" alt="Иллюстрация к вопросу" onerror="this.remove()">` : ''}
     <div class="qtext">${esc(u.q)}</div>
     ${R.perm.map((o, i) => `<button class="opt" style="--i:${i}" data-act="ans" data-i="${i}"><span class="n">${i + 1}</span><span>${esc(u.a[o])}</span></button>`).join('')}
     <div id="fb"></div></div>`, 100 * R.cur / total);
+  if (R.mode === 'blitz') { clearTimeout(R.qTimer); R.qTimer = setTimeout(blitzTimeout, 12000); }
 }
 function answer(dp) {
-  if (R.locked) return; R.locked = true;
+  if (R.locked) return; R.locked = true; clearTimeout(R.qTimer);
   const it = R.queue[R.cur], u = A.ctx.units[it.ix], ch = R.perm[dp], ms = Date.now() - R.shownAt;
   const ok = record(it.ix, dp, ch, ms); R.answered++;
   R.rows.push({ ix: it.ix, ch, ok, ms, phase: R.phase, rep: it.rep });
   if (!R.feedback) return next();
   const opts = document.querySelectorAll('.opt');
   opts.forEach((b, i) => { b.disabled = true; const o = R.perm[i]; if (o === u.c) b.classList.add('ok'); else if (i === dp) b.classList.add('bad'); else b.classList.add('dim'); });
+  if (R.mode === 'blitz') {
+    const b = R.blitz; b.times.push(ms);
+    if (ok) { b.combo++; b.best = Math.max(b.best, b.combo); const g = 10 + Math.min(b.combo, 10) * 2 + Math.max(0, Math.round((12000 - ms) / 1000)); b.xp += g; floatGain('+' + g); } else b.combo = 0;
+    const pl = $('#pill'); if (pl) { pl.textContent = '×' + b.combo; pl.classList.add('bumpy'); } const xp = $('#xpp'); if (xp) xp.textContent = b.xp + ' XP';
+    if (ok) { const cur = R.cur; setTimeout(() => { if (R && R.cur === cur && R.mode === 'blitz') next(); }, 750); return; }
+  }
   if (!ok && R.adaptive && R.queue.length < R.mainLen * 1.5) requeue(A.ctx, R.queue, R.cur, it.ix);
   $('#fb').innerHTML = feedback(it.ix, ch, ok, ms);
   $('#fb').scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+}
+function floatGain(t) { const e = document.createElement('div'); e.className = 'gain'; e.textContent = t; document.body.appendChild(e); setTimeout(() => e.remove(), 950); }
+function blitzTimeout() {
+  if (!R || R.mode !== 'blitz' || R.locked) return; R.locked = true;
+  const it = R.queue[R.cur], u = A.ctx.units[it.ix];
+  record(it.ix, undefined, undefined, 12000); R.answered++; R.rows.push({ ix: it.ix, ch: undefined, ok: false, ms: 12000, phase: R.phase, rep: 0 });
+  R.blitz.combo = 0; R.blitz.times.push(12000);
+  document.querySelectorAll('.opt').forEach((b, i) => { b.disabled = true; b.classList.add(R.perm[i] === u.c ? 'ok' : 'dim'); });
+  const pl = $('#pill'); if (pl) pl.textContent = '×0';
+  $('#fb').innerHTML = feedback(it.ix, -1, false, 12000); $('#fb').scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+}
+const MODAL = new Set(['запрещается', 'запрещено', 'разрешается', 'разрешено', 'обязан', 'обязаны', 'должен', 'должны', 'вправе', 'только', 'нельзя', 'можно', 'всегда', 'никогда', 'любой', 'одновременно', 'допускается', 'запрещает', 'разрешает', 'независимо', 'менее', 'более', 'свыше']);
+/** Пояснение с «закрытыми» ключевыми словами: числа, «можно/нельзя», слова из верного ответа. Нажмите — слово откроется. */
+function cloze(u) {
+  const re = /[А-Яа-яЁё]+|\d+(?:[.,]\d+)?/g, toks = []; let m;
+  while ((m = re.exec(u.e))) toks.push({ w: m[0], i: m.index });
+  const ans = new Set(tokens(u.a[u.c])), q = new Set(tokens(u.q));
+  const sc = toks.map((t) => { const lw = t.w.toLowerCase(), st = tokens(t.w)[0]; return /^\d/.test(t.w) ? 3 : MODAL.has(lw) ? 2.5 : (t.w.length >= 6 && st && ans.has(st) && !q.has(st) ? 2 : 0); });
+  const pick = toks.map((_, k) => k).filter((k) => sc[k] > 0).sort((a, b) => sc[b] - sc[a] || a - b).slice(0, 6).sort((a, b) => a - b);
+  if (pick.length < 2) return null;
+  let out = '', pos = 0;
+  pick.forEach((k) => { out += esc(u.e.slice(pos, toks[k].i)) + `<span class="cz" data-act="cz">${esc(toks[k].w)}</span>`; pos = toks[k].i + toks[k].w.length; });
+  return out + esc(u.e.slice(pos));
 }
 function explBlock(u) {
   const refs = [u.r, ...u.cl.map((c) => 'п. ' + c)].filter(Boolean);
@@ -305,8 +366,10 @@ function feedback(ix, ch, ok, ms) {
   if (!ok) {
     h += `<div class="card"><b>Правильный ответ</b><p>${esc(u.a[u.c])}</p></div>`;
     h += `<div class="card"><h3>Разбор</h3>${explBlock(u)}</div>`;
-    const d = diagnose(ctx, st, ix, ch, ms);
+    const d = ch >= 0 ? diagnose(ctx, st, ix, ch, ms) : ['Время вышло: в блице на ответ даётся 12 секунд.'];
     if (d.length) h += `<div class="card"><h3>Почему так могло получиться</h3><ul class="diag">${d.map((x) => `<li>${esc(x)}</li>`).join('')}</ul></div>`;
+    const cz = cloze(u);
+    if (cz) h += `<div class="card"><h3>Закрепите</h3><p class="muted small">Нажимайте на скрытые слова и вспоминайте, прежде чем открыть.</p><div class="expl">${cz}</div><button class="btn small ghost mt" data-act="czall">Показать все</button></div>`;
     const nb = neighbors(ctx, ix, 2, 0.35);
     if (nb.length) h += `<div class="card"><h3>Сравните с похожими</h3><p class="muted small">Те же слова — другая ситуация. Именно на этом ловят.</p>${nb.map((n) => { const v = ctx.units[n.ix]; return `<details class="sim"><summary>${esc(v.q)}</summary><p><b>Верно:</b> ${esc(v.a[v.c])}</p><p class="muted small">${esc(v.e.split('\n')[0])}</p></details>`; }).join('')}</div>`;
   } else h += `<div class="card"><details><summary>Разбор</summary><div class="mt">${explBlock(u)}</div></details></div>`;
@@ -317,23 +380,65 @@ function feedback(ix, ch, ok, ms) {
   const last = R.cur + 1 >= R.queue.length;
   return h + `<div class="sticky"><button class="btn block" data-act="next">${last ? 'Завершить' : 'Дальше'}</button></div></div>`;
 }
+// ───────── карточки ─────────
+function showCard() {
+  const it = R.queue[R.cur]; if (!it) return endCards();
+  const u = A.ctx.units[it.ix]; R.flipped = false; R.shownAt = Date.now();
+  shell(`<div class="qa"><div class="row sp small muted"><span>Карточки</span><span>${R.cur + 1} / ${R.queue.length}</span></div>
+    <div class="fc" id="fc" data-act="flip">${it.rep ? '<span class="chip on">Ещё раз</span>' : ''}
+      ${u.im ? `<img class="qimg" src="${A.imgs[u.im] || ''}" alt="Иллюстрация к вопросу" onerror="this.remove()">` : ''}
+      <div class="qtext">${esc(u.q)}</div>
+      <p class="hint">Сначала вспомните ответ про себя. Потом нажмите на карточку.</p></div><div id="fcb"></div></div>`, 100 * R.cur / R.queue.length);
+}
+function flipCard() {
+  if (R.flipped || R.justSwiped) return; R.flipped = true;
+  const u = A.ctx.units[R.queue[R.cur].ix], cz = cloze(u), fc = $('#fc');
+  fc.innerHTML = `<div class="back"><div class="muted small">${esc(u.q)}</div><div class="ans">${esc(u.a[u.c])}</div><div class="expl">${cz || esc(u.e)}</div>${cz ? '<button class="btn small ghost mt" data-act="czall">Показать все слова</button>' : ''}${u.r ? `<div class="refs"><span class="chip">${esc(u.r)}</span></div>` : ''}</div>`;
+  $('#fcb').innerHTML = `<div class="row mt"><button class="btn ghost grow" data-act="cknow" data-v="0">✕ Не знал</button><button class="btn grow" data-act="cknow" data-v="1">✓ Знал</button></div><p class="hint">или смахните карточку: влево — не знал, вправо — знал</p>`;
+  let x0 = null, dx = 0;
+  fc.onpointerdown = (e) => { x0 = e.clientX; dx = 0; fc.style.transition = 'none'; };
+  fc.onpointermove = (e) => { if (x0 === null) return; dx = e.clientX - x0; if (Math.abs(dx) > 8) { try { fc.setPointerCapture(e.pointerId); } catch {} } fc.style.transform = `translateX(${dx}px) rotate(${dx / 20}deg)`; fc.dataset.dir = dx > 45 ? 'r' : dx < -45 ? 'l' : ''; };
+  fc.onpointerup = () => { if (x0 === null) return; x0 = null; fc.style.transition = 'transform .25s, border-color .2s'; R.justSwiped = Math.abs(dx) > 8; setTimeout(() => { if (R) R.justSwiped = false; }, 60);
+    if (Math.abs(dx) > 90) { const r = dx > 0; fc.style.transform = `translateX(${r ? '130%' : '-130%'}) rotate(${r ? 18 : -18}deg)`; setTimeout(() => cardMark(r), 200); } else { fc.style.transform = ''; fc.dataset.dir = ''; } };
+}
+function cardMark(known) {
+  if (!R || !R.flipped) return; R.flipped = false;
+  const it = R.queue[R.cur], ms = Date.now() - R.shownAt;
+  if (!known) {
+    if (!(it.ix in R.cardRes)) { record(it.ix, undefined, undefined, ms); R.answered++; }
+    R.cardRes[it.ix] = false;
+    if ((it.rep || 0) < 2) R.queue.splice(Math.min(R.queue.length, R.cur + 5), 0, { ix: it.ix, rep: (it.rep || 0) + 1 });
+  } else if (!(it.ix in R.cardRes)) R.cardRes[it.ix] = true;
+  R.cur++; showCard();
+}
+function endCards() {
+  const ids = Object.keys(R.cardRes).map(Number), unknown = ids.filter((ix) => !R.cardRes[ix]);
+  const known = shuffle(ids.filter((ix) => R.cardRes[ix])).slice(0, Math.max(3, Math.ceil(unknown.length / 2)));
+  const test = shuffle([...unknown, ...known]);
+  if (!test.length) { shell('<h1>Карточки</h1><div class="card"><b>Колода пуста</b></div><button class="btn block mt" data-act="quit">Домой</button>', 100); return; }
+  Object.assign(R, { mode: 'cardtest', kind: 'mc', title: 'Проверка карточек', queue: test.map((ix) => ({ ix, rep: 0 })), cur: 0, rows: [], feedback: true, adaptive: false, shuffle: A.settings.shuffle, mainLen: test.length });
+  toast(`Теперь проверим себя: ${test.length} вопросов (в том числе ${known.length} из «знал»)`, 3200); showQ();
+}
 function next() { R.cur++; if (R.cur >= R.queue.length) return finish(); showQ(); }
 
 function reviewRows(rows) {
   return rows.map((r) => { const u = A.ctx.units[r.ix]; return `<details class="card"><summary>${esc(u.q)}</summary><div class="mt">${r.ch !== undefined ? `<p class="fail small">Вы ответили: ${esc(u.a[r.ch])}</p>` : '<p class="fail small">Без ответа</p>'}<p class="pass small">Верно: ${esc(u.a[u.c])}</p>${explBlock(u)}</div></details>`; }).join('');
 }
 function finish(timeout = false) {
-  clearInterval(R.timer); R.deadline = 0;
+  clearInterval(R.timer); clearTimeout(R.qTimer); R.deadline = 0;
   if (R.mode === 'exam') return finishExam(timeout);
   const rows = R.rows, ok = rows.filter((r) => r.ok).length, wrong = rows.filter((r) => !r.ok);
   const seenW = new Set(), uniqWrong = wrong.filter((r) => !seenW.has(r.ix) && seenW.add(r.ix));
   const acc = rows.length ? ok / rows.length : 0, now = Date.now();
+  let extra = '';
+  if (R.mode === 'blitz') { const b = R.blitz, avg = b.times.length ? b.times.reduce((x, y) => x + y, 0) / b.times.length / 1000 : 0; A.settings.xp = (A.settings.xp || 0) + b.xp; store.saveSettings(A.settings); extra = `<div class="card"><div class="row sp"><div><div class="big">${b.xp}</div><span class="muted small">опыта (XP)</span></div><div><div class="big" style="font-size:32px">×${b.best}</div><span class="muted small">лучшее комбо</span></div><div><div class="big" style="font-size:32px">${avg.toFixed(1)} с</div><span class="muted small">среднее время</span></div></div><p class="muted small mt">Уровень ${Math.floor(Math.sqrt(A.settings.xp / 100)) + 1}</p></div>`; }
   if (acc >= 0.9 && rows.length >= 10) setTimeout(confetti, 350);
   const sim = simulateExam(A.ctx, computeProbs(A.ctx, A.st, now, A.nn), Math.random, 500);
   const tcount = {}; uniqWrong.forEach((r) => A.ctx.units[r.ix].tp.forEach((t) => { tcount[t] = (tcount[t] || 0) + 1; }));
   const tops = Object.entries(tcount).sort((a, b) => b[1] - a[1]).slice(0, 3);
   shell(`<h1>${R.title}</h1>
     <div class="card"><div class="row" style="gap:16px">${ring(acc, acc >= 0.9 ? 'var(--lime)' : acc >= 0.7 ? 'var(--orange)' : 'var(--rasp)')}<div class="grow"><b>${ok} из ${rows.length} верно</b><p class="muted small">Шанс сдать теперь: <b>${pct(sim.pass)}%</b></p>${tops.length ? `<p class="small muted">Больше всего ошибок: ${tops.map(([t, n]) => `${esc(A.ctx.topics[t])} (${n})`).join(', ')}</p>` : ''}</div></div></div>
+    ${extra}
     <div class="row mt"><button class="btn grow" data-act="again">Ещё</button><button class="btn ghost grow" data-act="quit">Домой</button></div>
     ${uniqWrong.length ? `<h2>Разбор ошибок (${uniqWrong.length})</h2>${reviewRows(uniqWrong)}` : '<div class="card mt"><b>Без ошибок — отлично!</b></div>'}`, 100);
 }
@@ -363,13 +468,17 @@ const ACT = {
   start: (d) => start(d.mode, { topic: d.topic !== undefined ? +d.topic : null, t: d.t ? +d.t : null }),
   exam: (d) => start('exam', { t: d.t ? +d.t : null }),
   accent: (d) => { A.settings.accent = d.c || null; store.saveSettings(A.settings); applyStyle(); route(); },
+  flip: flipCard,
+  cknow: (d) => cardMark(d.v === '1'),
+  cz: (d, el) => el.classList.toggle('on'),
+  czall: (d, el) => { el.closest('.card, .back, .fc')?.querySelectorAll('.cz').forEach((c) => c.classList.add('on')); },
   go: (d) => { location.hash = '#/' + d.to; },
   pick: (d) => { A.sel = A.sel === +d.t ? null : +d.t; route(); },
   quit: () => { if (R && R.rows.length && !$('#run').querySelector('.big,h1') && !confirm('Выйти? Прогресс ответов сохранён.')) return; closeRun(); },
   ans: (d) => answer(+d.i),
   next,
   resume: () => showQ(),
-  again: () => { const m = R.mode, o = { topic: R.topic, t: R.ticket }; closeRun(false); start(m === 'ticket' ? 'smart' : m, o); },
+  again: () => { const m = R.mode === 'cardtest' ? 'cards' : R.mode, o = { topic: R.topic, t: R.ticket }; closeRun(false); start(m === 'ticket' ? 'smart' : m, o); },
   train: () => { maybeTrain(true); route(); },
   export: () => { const b = new Blob([JSON.stringify(store.exportAll())], { type: 'application/json' }); const a = document.createElement('a'); a.href = URL.createObjectURL(b); a.download = 'pdd-progress.json'; a.click(); },
   import: () => $('#imp').click(),
@@ -403,7 +512,12 @@ document.addEventListener('click', (e) => {
     if (k === 'cat') loadCat(v).then(route); else route();
   }
 });
+document.addEventListener('input', (e) => {
+  const t = e.target; if (!t.dataset.range) return;
+  A.settings[t.dataset.range] = +t.value; t.nextElementSibling.textContent = t.value + '%'; applyStyle();
+});
 document.addEventListener('change', async (e) => {
+  if (e.target.dataset.range) { store.saveSettings(A.settings); return; }
   const t = e.target;
   if (t.id === 'imp' && t.files[0]) {
     try { store.importAll(JSON.parse(await t.files[0].text())); A.settings = store.settings(); rebuild(); route(); toast('Прогресс загружен'); } catch (err) { toast(err.message); }

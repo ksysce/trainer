@@ -347,6 +347,12 @@ export function buildSession(ctx, st, opts) {
   const pc = opts.pc || computeProbs(ctx, st, now, opts.nn);
   if (mode === 'ticket') return ctx.tickets[ticket].slice();
   if (mode === 'diag') return diagnostic(ctx, st, size, rnd);
+  if (mode === 'cards') {
+    // карточки — для того, что ещё не выучено: новое, недавние ошибки, забываемое
+    const base = buildSession(ctx, st, { ...opts, mode: 'smart', size: size * 2, pc });
+    const need = base.filter((ix) => !st.n[ix] || st.lastWrong[ix] || retrievability(st, ix, now) < 0.75);
+    return (need.length >= Math.min(size, 6) ? need : base).slice(0, size);
+  }
   if (mode === 'freq') return interleave(ctx, frequentErrors(ctx, st, now, pc, size).map((r) => r.ix));
 
   const cand = [];
