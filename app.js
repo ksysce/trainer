@@ -1,5 +1,5 @@
 import { prepare, replay, applyAttempt, buildSession, computeProbs, simulateExam, progress, analyze, diagnose, neighbors,
-  examExtra, requeue, trainNN, unresolvedErrors, nnWeight, PDD_CHAPTERS } from './engine.js';
+  examExtra, requeue, trainNN, unresolvedErrors, nnWeight, frequentErrors } from './engine.js';
 import { MLP } from './nn.js';
 import { shuffle, pct, DAY } from './util.js';
 import { store } from './store.js';
@@ -24,14 +24,42 @@ const ICON = {
   cross: I('<path d="M6 6l12 12M18 6L6 18"/>'),
   spark: I('<path d="M12 3l1.8 5.2L19 10l-5.2 1.8L12 17l-1.8-5.2L5 10l5.2-1.8zM19 16l.8 2.2L22 19l-2.2.8L19 22l-.8-2.2L16 19l2.2-.8z"/>'),
 };
-const MODE = { smart: 's', diag: 'd', topic: 't', errors: 'e', review: 'r', ticket: 'k', exam: 'x' };
+const MODE = { freq: 'f', freqx: 'f', smart: 's', diag: 'd', topic: 't', errors: 'e', review: 'r', ticket: 'k', exam: 'x' };
 const A = { settings: store.settings(), ctx: null, st: null, log: [], nn: null, cache: {}, sel: null, training: false };
 let R = null; // текущая сессия
 
 // ───────── утилиты интерфейса ─────────
 function toast(t, ms = 2400) { const e = $('#toast'); e.textContent = t; e.classList.add('on'); clearTimeout(toast._t); toast._t = setTimeout(() => e.classList.remove('on'), ms); }
-function theme(t) { document.documentElement.dataset.theme = t; document.querySelector('meta[name=theme-color]').content = { dark: '#0a0c10', light: '#f2f4f7', classic: '#1b1f27' }[t]; }
-const ring = (p, color = 'var(--lime)', size = 104) => { const r = 44, c = 2 * Math.PI * r; return `<div class="ring" style="width:${size}px;height:${size}px"><svg width="${size}" height="${size}" viewBox="0 0 104 104"><circle cx="52" cy="52" r="${r}" fill="none" stroke="var(--card2)" stroke-width="9"/><circle cx="52" cy="52" r="${r}" fill="none" stroke="${color}" stroke-width="9" stroke-linecap="round" stroke-dasharray="${(c * Math.max(0.001, p)).toFixed(1)} ${c.toFixed(1)}"/></svg><div class="v">${pct(p)}%</div></div>`; };
+const DEF_ACC = { dark: '#c8f65d', light: '#3f9d00', classic: '#4c8dff' };
+const ACCENTS = [['#c8f65d', 'Лайм'], ['#ff3d77', 'Малина'], ['#4c8dff', 'Синий'], ['#ffa23d', 'Оранжевый'], ['#2fd1b0', 'Бирюзовый'], ['#a07bff', 'Фиолетовый']];
+const lum = (h) => { const [r, g, b] = [1, 3, 5].map((i) => parseInt(h.slice(i, i + 2), 16) / 255).map((v) => (v <= 0.03928 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4)); return 0.2126 * r + 0.7152 * g + 0.0722 * b; };
+const shade = (h, k) => '#' + [1, 3, 5].map((i) => Math.round(Math.min(255, Math.max(0, parseInt(h.slice(i, i + 2), 16) * (1 + k)))).toString(16).padStart(2, '0')).join('');
+function applyStyle() {
+  const st = A.settings, root = document.documentElement, acc = st.accent || DEF_ACC[st.theme] || DEF_ACC.dark;
+  root.dataset.theme = st.theme;
+  root.style.setProperty('--accent', acc); root.style.setProperty('--accent2', shade(acc, -0.28));
+  root.style.setProperty('--btnt', lum(acc) > 0.38 ? '#0b0e12' : '#fff');
+  Object.assign(root.dataset, { icons: st.icons, blobs: st.blobs ? 'on' : 'off', pattern: st.pattern ? 'on' : 'off', radius: st.radius, fs: st.fs, anim: st.anim ? 'on' : 'off' });
+  document.querySelector('meta[name=theme-color]').content = { dark: '#0a0c10', light: '#f2f4f7', classic: '#1b1f27' }[st.theme];
+}
+const theme = applyStyle;
+function confetti() {
+  if (A.settings.anim === false) return;
+  const box = document.createElement('div'); box.className = 'confetti';
+  const cols = ['var(--accent)', '#ff3d77', '#4c8dff', '#ffa23d', '#2fd1b0'];
+  for (let i = 0; i < 44; i++) { const e = document.createElement('i'); e.style.cssText = `left:${Math.random() * 100}%;background:${cols[i % 5]};animation-duration:${1.6 + Math.random() * 1.4}s;animation-delay:${Math.random() * 0.5}s;transform:rotate(${Math.random() * 360}deg)`; box.appendChild(e); }
+  document.body.appendChild(box); setTimeout(() => box.remove(), 3600);
+}
+function fx() {
+  if (A.settings.anim === false) return;
+  document.querySelectorAll('.ring .v').forEach((e) => {
+    const m = /^(\d+)%$/.exec(e.textContent); if (!m) return;
+    const to = +m[1], t0 = performance.now();
+    const step = (t) => { const k = Math.min(1, (t - t0) / 1000), v = Math.round(to * (1 - Math.pow(1 - k, 3))); e.textContent = v + '%'; if (k < 1) requestAnimationFrame(step); };
+    e.textContent = '0%'; requestAnimationFrame(step);
+  });
+}
+const ring = (p, color = 'var(--accent)', size = 104) => { const r = 44, c = 2 * Math.PI * r; return `<div class="ring" style="width:${size}px;height:${size}px"><svg width="${size}" height="${size}" viewBox="0 0 104 104"><circle cx="52" cy="52" r="${r}" fill="none" stroke="var(--card2)" stroke-width="9"/><circle class="prog" cx="52" cy="52" r="${r}" fill="none" stroke="${color}" stroke-width="9" stroke-linecap="round" stroke-dasharray="${(c * Math.max(0.001, p)).toFixed(1)} ${c.toFixed(1)}"/></svg><div class="v">${pct(p)}%</div></div>`; };
 const fmtExpl = (t) => esc(t);
 const dayKey = (t) => { const d = new Date(t); return d.getFullYear() * 400 + d.getMonth() * 32 + d.getDate(); };
 function today() { const k = dayKey(Date.now()); let n = 0; for (let i = A.log.length - 1; i >= 0 && dayKey(A.log[i].t) === k; i--) n++; return n; }
@@ -85,10 +113,11 @@ function renderTabs(cur) {
 function route() {
   if (!A.ctx) return;
   const name = (location.hash.replace('#/', '') || 'home').split('?')[0];
-  const v = VIEWS[name] || VIEWS.home, cur = VIEWS[name] ? name : 'home';
-  $('#app').innerHTML = v(); renderTabs(cur); window.scrollTo(0, 0);
+  const v = VIEWS[name] || VIEWS.home, cur = VIEWS[name] ? (name === 'frequent' ? 'errors' : name === 'topics' ? 'home' : name) : 'home';
+  $('#app').innerHTML = v(); renderTabs(cur); window.scrollTo(0, 0); fx();
 }
 
+const errSeg = (cur) => `<div class="seg" style="margin:10px 0 14px"><button data-act="go" data-to="errors" class="${cur === 'errors' ? 'on' : ''}">Очередь</button><button data-act="go" data-to="frequent" class="${cur === 'frequent' ? 'on' : ''}">Частые → билет</button></div>`;
 const tile = (cls, ic, title, sub, act, data = '') => `<button class="tile" data-act="${act}" ${data}><div class="ico ${cls}">${ICON[ic]}</div><div><b>${title}</b><span>${sub}</span></div></button>`;
 
 // ───────── экраны ─────────
@@ -99,12 +128,12 @@ const VIEWS = {
     const cov = st.seen / ctx.N, conf = cov < 0.2 ? 'оценка пока грубая' : cov < 0.6 ? 'оценка средней точности' : 'оценка надёжная';
     const td = today(), goal = A.settings.goal, sk = streak();
     return `<div class="row sp"><div><h1>ПДД · тренажёр</h1><p class="muted small">Категории ${A.settings.cat === 'ab' ? 'A, B, M' : 'C, D'} · ${ctx.N} вопросов</p></div>
-      <span class="chip">${sk ? '🔥 ' + sk + ' дн.' : 'начните серию'}</span></div>
+      <span class="chip">${sk ? '<span class="flame">🔥</span> ' + sk + ' дн.' : 'начните серию'}</span></div>
     <div class="card mt"><div class="row" style="gap:16px">${ring(first ? 0 : sim.pass, sim.pass > 0.75 ? 'var(--lime)' : sim.pass > 0.4 ? 'var(--orange)' : 'var(--rasp)')}
       <div class="grow"><b>Шанс сдать теорию</b><p class="muted small">${first ? 'Ответьте на 20 вопросов — алгоритм оценит ваш уровень.' : `В среднем ${sim.errors.toFixed(1)} ош. на билет · изучено ${pct(cov)}% базы · ${conf}`}</p></div></div>
       <button class="btn block mt" data-act="start" data-mode="${first ? 'diag' : 'smart'}">${first ? 'Пройти диагностику' : 'Умная тренировка'}</button></div>
     <div class="card"><div class="row sp"><b>Сегодня</b><span class="small muted">${td} / ${goal} ответов</span></div><div class="bar mt"><i style="width:${Math.min(100, 100 * td / goal)}%"></i></div>
-      <div class="row mt" style="flex-wrap:wrap"><span class="chip">к повтору: ${pg.due}</span><span class="chip">ошибок: ${pg.errors}</span><span class="chip">выучено: ${pg.mastered}</span><span class="chip">новых: ${ctx.N - st.seen}</span></div></div>
+      <div class="row mt" style="flex-wrap:wrap"><span class="chip">к повтору: ${pg.due}</span><span class="chip">ошибок: ${pg.errors}</span><span class="chip">выучено: ${pg.mastered}</span><span class="chip" title="3 верных подряд — вопрос откладывается">отложено: ${pg.deferred}</span><span class="chip">новых: ${ctx.N - st.seen}</span></div></div>
     <h2>Режимы</h2><div class="grid2">
       ${tile('c-lime', 'bolt', 'Умная тренировка', 'Подбор под ваши ошибки', 'start', 'data-mode="smart"')}
       ${tile('c-rasp', 'flag', 'Экзамен', '20 вопросов, 20 минут', 'exam')}
@@ -112,6 +141,8 @@ const VIEWS = {
       ${tile('c-teal', 'book', 'Темы', `${ctx.nT} разделов`, 'go', 'data-to="topics"')}
       ${tile('c-org', 'err', 'Работа над ошибками', `${pg.errors} в очереди`, 'start', 'data-mode="errors"')}
       ${tile('c-blue', 'redo', 'Повторение', `${pg.due} пора освежить`, 'start', 'data-mode="review"')}
+      ${tile('c-rasp', 'err', 'Частые ошибки', 'Один билет из самых трудных', 'go', 'data-to="frequent"')}
+      ${tile('c-lime', 'stats', 'Анализ', 'Слабые места и прогноз', 'go', 'data-to="stats"')}
     </div>`;
   },
 
@@ -135,9 +166,17 @@ const VIEWS = {
 
   errors() {
     const { ctx, st } = A, list = unresolvedErrors(ctx, st, Date.now(), 60).sort((a, b) => st.last[b] - st.last[a]);
-    if (!list.length) return `<h1>Ошибки</h1><div class="card"><b>Очередь пуста</b><p class="muted">Здесь появятся вопросы, на которые вы ответили неверно. Они исчезают после верного ответа.</p></div>`;
-    return `<h1>Ошибки</h1><p class="muted">Неисправленных: ${list.length}</p><button class="btn block" data-act="start" data-mode="errors">Работа над ошибками</button>
+    if (!list.length) return `<h1>Ошибки</h1>${errSeg('errors')}<div class="card"><b>Очередь пуста</b><p class="muted">Здесь появятся вопросы, на которые вы ответили неверно. Они исчезают после верного ответа.</p></div>`;
+    return `<h1>Ошибки</h1>${errSeg('errors')}<p class="muted">Неисправленных: ${list.length}</p><button class="btn block" data-act="start" data-mode="errors">Работа над ошибками</button>
     <div class="card list mt" style="padding:6px 14px">${list.slice(0, 40).map((ix) => { const u = ctx.units[ix]; return `<div class="li"><div class="t">${esc(u.q)}<small>${esc(ctx.topics[u.tp[0]])}${st.lapses[ix] > 1 ? ` · ошибок: ${st.lapses[ix]}` : ''}</small></div></div>`; }).join('')}</div>`;
+  },
+
+  frequent() {
+    const { ctx, st } = A, rows = frequentErrors(ctx, st, Date.now(), probs(), 20);
+    if (rows.length < 3) return `<h1>Ошибки</h1>${errSeg('frequent')}<div class="card"><b>Пока мало данных</b><p class="muted">Здесь соберётся билет из 20 вопросов, на которых вы ошибаетесь чаще всего. Нужно хотя бы 3 вопроса с ошибками.</p></div>`;
+    return `<h1>Ошибки</h1>${errSeg('frequent')}<div class="card"><b>Ваш билет частых ошибок</b><p class="muted small">${rows.length} вопросов: чаще всего неверные, свежие и повторные провалы. Билет обновляется по мере занятий.</p>
+      <div class="row mt"><button class="btn grow" data-act="start" data-mode="freq">Учить с разбором</button><button class="btn ghost grow" data-act="start" data-mode="freqx">Как экзамен</button></div></div>
+    <div class="card list mt" style="padding:6px 14px">${rows.map((r, i) => { const u = ctx.units[r.ix]; return `<div class="li"><span class="chip">${i + 1}</span><div class="t">${esc(u.q)}<small>${esc(ctx.topics[u.tp[0]])} · ошибок ${r.wrong} из ${r.n}</small><div class="bar rasp" style="margin-top:6px"><i style="width:${100 * r.wrong / r.n}%"></i></div></div></div>`; }).join('')}</div>`;
   },
 
   stats() {
@@ -171,13 +210,21 @@ const VIEWS = {
   },
 
   settings() {
-    const s = A.settings;
+    const s = A.settings, seg = (k, o) => `<div class="seg" data-seg="${k}">${o.map(([v, l]) => `<button data-v="${v}" class="${String(s[k]) === String(v) ? 'on' : ''}">${l}</button>`).join('')}</div>`;
     const sel = (k, opts) => `<select data-set="${k}">${opts.map(([v, l]) => `<option value="${v}" ${String(s[k]) === String(v) ? 'selected' : ''}>${l}</option>`).join('')}</select>`;
     return `<h1>Настройки</h1>
     <div class="card"><label class="f" style="margin-top:0">Комплект билетов</label><div class="seg" data-seg="cat"><button data-v="ab" class="${s.cat === 'ab' ? 'on' : ''}">A, B, M</button><button data-v="cd" class="${s.cat === 'cd' ? 'on' : ''}">C, D</button></div>
-      <label class="f">Тема оформления</label><div class="seg" data-seg="theme"><button data-v="dark" class="${s.theme === 'dark' ? 'on' : ''}">Тёмная</button><button data-v="light" class="${s.theme === 'light' ? 'on' : ''}">Светлая</button><button data-v="classic" class="${s.theme === 'classic' ? 'on' : ''}">Классика</button></div>
       <label class="f">Цель на день</label>${sel('goal', [[20, '20 ответов'], [40, '40 ответов'], [60, '60 ответов'], [100, '100 ответов']])}
       <label class="f">Перемешивать варианты ответов (в тренировке)</label>${sel('shuffle', [[true, 'Да — чтобы не запоминать позицию'], [false, 'Нет — как в билете']])}</div>
+    <h2>Внешний вид</h2><div class="card">
+      <label class="f" style="margin-top:0">Тема</label>${seg('theme', [['dark', 'Тёмная'], ['light', 'Светлая'], ['classic', 'Классика']])}
+      <label class="f">Акцентный цвет</label><div class="sw">${ACCENTS.map(([c, n]) => `<button class="swb ${s.accent === c ? 'on' : ''}" style="background:${c}" data-act="accent" data-c="${c}" aria-label="${n}"></button>`).join('')}<label class="swb custom ${s.accent && !ACCENTS.some((a) => a[0] === s.accent) ? 'on' : ''}" aria-label="Свой цвет"><input type="color" data-accent value="${s.accent || DEF_ACC[s.theme]}"></label>${s.accent ? '<button class="btn small ghost" data-act="accent" data-c="">Сбросить</button>' : ''}</div>
+      <label class="f">Иконки</label>${seg('icons', [['3d', 'Объёмные'], ['flat', 'Плоские']])}
+      <label class="f">Градиентный фон</label>${seg('blobs', [[true, 'Вкл'], [false, 'Выкл']])}
+      <label class="f">Значки на фоне</label>${seg('pattern', [[true, 'Вкл'], [false, 'Выкл']])}
+      <label class="f">Скругления</label>${seg('radius', [['s', 'Мелкие'], ['m', 'Средние'], ['l', 'Крупные']])}
+      <label class="f">Размер текста</label>${seg('fs', [['s', 'Меньше'], ['m', 'Обычный'], ['l', 'Больше']])}
+      <label class="f">Анимации</label>${seg('anim', [[true, 'Вкл'], [false, 'Выкл']])}</div>
     <h2>ИИ-помощник</h2><div class="card"><p class="muted small">Подробные разборы ошибок «простыми словами» и план на неделю. Ключ хранится только в этом браузере и уходит напрямую провайдеру. Без ключа работают официальные пояснения и локальный анализ.</p>
       <label class="f">Провайдер</label>${sel('provider', [['none', 'Не использовать'], ['anthropic', 'Anthropic (Claude)'], ['openai', 'OpenAI-совместимый API']])}
       <label class="f">API-ключ</label><input type="password" data-set="key" value="${esc(s.key)}" autocomplete="off" placeholder="sk-…">
@@ -195,14 +242,15 @@ function start(mode, o = {}) {
   if (mode === 'smart' && A.st.glob.n < 20) mode = 'diag';
   const size = o.size || 20, topic = o.topic ?? null, ticket = o.t || null;
   let list;
+  const bmode = mode === 'freqx' ? 'freq' : mode;
   if (mode === 'exam') {
     const t = ticket || 1 + Math.floor(Math.random() * 40); list = A.ctx.tickets[t].slice(); o.t = t;
-  } else list = buildSession(A.ctx, A.st, { mode, size, topic, ticket, pc: probs(), nn: A.nn, now: Date.now() });
-  if (!list.length) return toast(mode === 'errors' ? 'Неисправленных ошибок нет' : mode === 'review' ? 'Повторять пока нечего' : 'Нет подходящих вопросов');
+  } else list = buildSession(A.ctx, A.st, { mode: bmode, size, topic, ticket, pc: probs(), nn: A.nn, now: Date.now() });
+  if (!list.length) return toast(mode.startsWith('freq') ? 'Пока нет ошибок для билета' : mode === 'errors' ? 'Неисправленных ошибок нет' : mode === 'review' ? 'Повторять пока нечего' : 'Нет подходящих вопросов');
   R = { mode, topic, ticket: o.t || ticket, queue: list.map((ix) => ({ ix, rep: 0 })), cur: 0, rows: [], sid: store.nextSid(), answered: 0,
-    feedback: mode !== 'exam', adaptive: !['ticket', 'exam', 'diag'].includes(mode), shuffle: A.settings.shuffle && !['ticket', 'exam'].includes(mode),
-    phase: 'main', title: { smart: 'Умная тренировка', diag: 'Диагностика', topic: A.ctx.topics[topic] || '', errors: 'Работа над ошибками', review: 'Повторение', ticket: `Билет ${ticket}`, exam: `Экзамен · билет ${o.t}` }[mode], mainLen: list.length };
-  if (mode === 'exam') R.deadline = Date.now() + 20 * 60000;
+    feedback: !['exam', 'freqx'].includes(mode), adaptive: !['ticket', 'exam', 'diag', 'freq', 'freqx'].includes(mode), shuffle: A.settings.shuffle && !['ticket', 'exam', 'freqx'].includes(mode),
+    phase: 'main', title: { smart: 'Умная тренировка', diag: 'Диагностика', topic: A.ctx.topics[topic] || '', errors: 'Работа над ошибками', freq: 'Билет частых ошибок', freqx: 'Частые ошибки · как экзамен', review: 'Повторение', ticket: `Билет ${ticket}`, exam: `Экзамен · билет ${o.t}` }[mode], mainLen: list.length };
+  if (mode === 'exam' || mode === 'freqx') R.deadline = Date.now() + 20 * 60000;
   $('#run').hidden = false; $('#tabs').hidden = true; document.body.style.overflow = 'hidden';
   R.timer = setInterval(tick, 500); showQ();
 }
@@ -219,7 +267,7 @@ function tick() {
 }
 function shell(inner, prog) {
   $('#run').innerHTML = `<div class="in"><div class="rh"><button class="x" data-act="quit" aria-label="Закрыть">${ICON.x}</button><div class="bar"><i style="width:${prog}%"></i></div>${R.deadline ? '<span class="timer" id="timer"></span>' : ''}</div>${inner}</div>`;
-  $('#run').scrollTop = 0; tick();
+  $('#run').scrollTop = 0; tick(); fx();
 }
 function showQ() {
   const it = R.queue[R.cur]; if (!it) return finish();
@@ -227,12 +275,12 @@ function showQ() {
   R.perm = R.shuffle ? shuffle(u.a.map((_, i) => i)) : u.a.map((_, i) => i);
   R.shownAt = Date.now(); R.locked = false;
   const total = R.queue.length, label = it.similarTo !== undefined ? 'Похожий вопрос — проверка понимания' : it.rep ? 'Повторим ещё раз' : '';
-  shell(`<div class="row sp small muted"><span>${esc(R.title)}${R.phase === 'extra' ? ' · дополнительные' : ''}</span><span>${R.cur + 1} / ${total}</span></div>
+  shell(`<div class="qa"><div class="row sp small muted"><span>${esc(R.title)}${R.phase === 'extra' ? ' · дополнительные' : ''}</span><span>${R.cur + 1} / ${total}</span></div>
     ${label ? `<span class="chip on" style="margin-top:8px">${label}</span>` : ''}
     ${u.im ? `<img class="qimg" src="${A.imgs[u.im] || ''}" alt="Иллюстрация к вопросу" onerror="this.remove()">` : ''}
     <div class="qtext">${esc(u.q)}</div>
-    ${R.perm.map((o, i) => `<button class="opt" data-act="ans" data-i="${i}"><span class="n">${i + 1}</span><span>${esc(u.a[o])}</span></button>`).join('')}
-    <div id="fb"></div>`, 100 * R.cur / total);
+    ${R.perm.map((o, i) => `<button class="opt" style="--i:${i}" data-act="ans" data-i="${i}"><span class="n">${i + 1}</span><span>${esc(u.a[o])}</span></button>`).join('')}
+    <div id="fb"></div></div>`, 100 * R.cur / total);
 }
 function answer(dp) {
   if (R.locked) return; R.locked = true;
@@ -279,7 +327,9 @@ function finish(timeout = false) {
   if (R.mode === 'exam') return finishExam(timeout);
   const rows = R.rows, ok = rows.filter((r) => r.ok).length, wrong = rows.filter((r) => !r.ok);
   const seenW = new Set(), uniqWrong = wrong.filter((r) => !seenW.has(r.ix) && seenW.add(r.ix));
-  const acc = rows.length ? ok / rows.length : 0, now = Date.now(), sim = simulateExam(A.ctx, computeProbs(A.ctx, A.st, now, A.nn), Math.random, 500);
+  const acc = rows.length ? ok / rows.length : 0, now = Date.now();
+  if (acc >= 0.9 && rows.length >= 10) setTimeout(confetti, 350);
+  const sim = simulateExam(A.ctx, computeProbs(A.ctx, A.st, now, A.nn), Math.random, 500);
   const tcount = {}; uniqWrong.forEach((r) => A.ctx.units[r.ix].tp.forEach((t) => { tcount[t] = (tcount[t] || 0) + 1; }));
   const tops = Object.entries(tcount).sort((a, b) => b[1] - a[1]).slice(0, 3);
   shell(`<h1>${R.title}</h1>
@@ -302,6 +352,7 @@ function finishExam(timeout) {
   const passed = errs === 0 || (errs <= 2 && !timeout && extraWrong === 0 && R.phase === 'extra');
   const wrong = [...main.filter((r) => !r.ok), ...extraRows.filter((r) => !r.ok)];
   const missing = [...Array(R.mainLen).keys()].filter((i) => !main[i]).map((i) => ({ ix: A.ctx.tickets[R.ticket][i] }));
+  if (passed) setTimeout(confetti, 400);
   const why = passed ? (errs ? 'Дополнительные вопросы решены без ошибок.' : 'Все 20 вопросов верно.') : timeout ? 'Время вышло.' : errs > 2 ? `Допущено ошибок: ${errs} (максимум 2).` : 'Ошибка в дополнительных вопросах.';
   shell(`<h1>Экзамен</h1><div class="card"><div class="big ${passed ? 'pass' : 'fail'}">${passed ? 'Сдал' : 'Не сдал'}</div><p class="mt">${why}</p></div>
     <div class="row mt"><button class="btn grow" data-act="exam">Новый экзамен</button><button class="btn ghost grow" data-act="quit">Домой</button></div>
@@ -311,6 +362,7 @@ function finishExam(timeout) {
 const ACT = {
   start: (d) => start(d.mode, { topic: d.topic !== undefined ? +d.topic : null, t: d.t ? +d.t : null }),
   exam: (d) => start('exam', { t: d.t ? +d.t : null }),
+  accent: (d) => { A.settings.accent = d.c || null; store.saveSettings(A.settings); applyStyle(); route(); },
   go: (d) => { location.hash = '#/' + d.to; },
   pick: (d) => { A.sel = A.sel === +d.t ? null : +d.t; route(); },
   quit: () => { if (R && R.rows.length && !$('#run').querySelector('.big,h1') && !confirm('Выйти? Прогресс ответов сохранён.')) return; closeRun(); },
@@ -339,13 +391,15 @@ const ACT = {
   },
 };
 document.addEventListener('click', (e) => {
+  const btn = e.target.closest('.btn');
+  if (btn && A.settings.anim !== false) { const r = btn.getBoundingClientRect(); btn.style.setProperty('--x', (e.clientX - r.left) + 'px'); btn.style.setProperty('--y', (e.clientY - r.top) + 'px'); btn.classList.add('rip'); setTimeout(() => btn.classList.remove('rip'), 60); }
   const b = e.target.closest('[data-act]');
   if (b && ACT[b.dataset.act]) { ACT[b.dataset.act](b.dataset, b); return; }
   const sg = e.target.closest('[data-seg] button');
   if (sg) {
-    const k = sg.parentElement.dataset.seg, v = sg.dataset.v;
-    A.settings[k] = v; store.saveSettings(A.settings);
-    if (k === 'theme') theme(v);
+    const k = sg.parentElement.dataset.seg; let v = sg.dataset.v;
+    if (v === 'true') v = true; else if (v === 'false') v = false;
+    A.settings[k] = v; store.saveSettings(A.settings); applyStyle();
     if (k === 'cat') loadCat(v).then(route); else route();
   }
 });
@@ -355,6 +409,7 @@ document.addEventListener('change', async (e) => {
     try { store.importAll(JSON.parse(await t.files[0].text())); A.settings = store.settings(); rebuild(); route(); toast('Прогресс загружен'); } catch (err) { toast(err.message); }
     return;
   }
+  if (t.dataset.accent !== undefined) { A.settings.accent = t.value; store.saveSettings(A.settings); applyStyle(); return; }
   if (t.dataset.set) {
     let v = t.value; if (v === 'true') v = true; else if (v === 'false') v = false; else if (t.dataset.set === 'goal') v = +v;
     A.settings[t.dataset.set] = v; store.saveSettings(A.settings);
@@ -370,7 +425,7 @@ window.addEventListener('pagehide', () => store.flush(A.log));
 window.addEventListener('hashchange', route);
 
 (async function boot() {
-  theme(A.settings.theme);
+  applyStyle();
   try { await loadCat(A.settings.cat); route(); }
   catch (e) { $('#app').innerHTML = `<div class="card"><b>Не удалось запустить</b><p class="muted">${esc(e.message)}. Откройте сайт через GitHub Pages или локальный сервер (python3 -m http.server), а не как файл.</p></div>`; }
   if ('serviceWorker' in navigator) { /* офлайн-режим можно добавить позже */ }

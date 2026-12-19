@@ -275,6 +275,30 @@ export function neighbors(ctx, ix, k = 3, minSim = 0.3) {
 }
 
 // ───────────────────────── подбор вопросов ─────────────────────────
+/** Вопрос, верно решённый 3 раза подряд, откладывается минимум на неделю (или на срок стабильности памяти). */
+export function isDeferred(st, ix, now) {
+  return st.streak[ix] >= 3 && !st.lastWrong[ix] && now < st.last[ix] + Math.max(7, st.S[ix]) * DAY;
+}
+
+/** Самые «частые» ошибки: сколько раз ошибались, повторные провалы, свежесть, текущая слабость. */
+export function frequentErrors(ctx, st, now, pc, k = 20) {
+  const rows = [];
+  for (let ix = 0; ix < ctx.N; ix++) {
+    const wrong = st.n[ix] - st.ok[ix];
+    if (!wrong) continue;
+    const age = (now - st.last[ix]) / DAY;
+    const score = (wrong + 0.7 * st.lapses[ix] + (st.lastWrong[ix] ? 1.2 : 0)) * Math.exp(-age / 45) + 0.8 * (1 - pc[ix]) - (isDeferred(st, ix, now) ? 3 : 0);
+    rows.push({ ix, wrong, n: st.n[ix], score });
+  }
+  rows.sort((a, b) => b.score - a.score);
+  const out = [];
+  for (const r of rows) {
+    if (out.length >= k) break;
+    if (out.some((o) => similarity(ctx, o.ix, r.ix) > 0.85)) continue;
+    out.push(r);
+  }
+  return out;
+}
 export function unresolvedErrors(ctx, st, now, days = 14) {
   const r = [];
   for (let ix = 0; ix < ctx.N; ix++) if (st.n[ix] && st.lastWrong[ix] && now - st.last[ix] < days * DAY) r.push(ix);
@@ -323,6 +347,7 @@ export function buildSession(ctx, st, opts) {
   const pc = opts.pc || computeProbs(ctx, st, now, opts.nn);
   if (mode === 'ticket') return ctx.tickets[ticket].slice();
   if (mode === 'diag') return diagnostic(ctx, st, size, rnd);
+  if (mode === 'freq') return interleave(ctx, frequentErrors(ctx, st, now, pc, size).map((r) => r.ix));
 
   const cand = [];
   for (let ix = 0; ix < ctx.N; ix++) {
@@ -338,6 +363,9 @@ export function buildSession(ctx, st, opts) {
     return cand.filter((ix) => st.n[ix] && R(ix) < 0.85).sort((a, b) => R(a) - R(b)).slice(0, size);
   }
   const weak = topicWeakness(ctx, st);
+  // выученное (3 верных подряд) откладываем, если хватает других вопросов
+  const active = cand.filter((ix) => !isDeferred(st, ix, now));
+  if (active.length >= size * 2) { cand.length = 0; cand.push(...active); }
   const errs = unresolvedErrors(ctx, st, now, 14);
   const cos = coFailPairs(ctx, st);
   const recentFailTopics = new Set();
@@ -354,7 +382,8 @@ export function buildSession(ctx, st, opts) {
     let sim = 0;
     if (errs.length) for (const e of errs) if (e !== ix) { const s = similarity(ctx, ix, e); if (s > sim) sim = s; }
     const age = (now - st.last[ix]) / 60000;
-    const pen = seen ? (age < 10 ? -1 : age < 60 ? -0.35 : 0) : 0;
+    const lw = st.lastWrong[ix] ? 0.4 : 1; // недавнюю ошибку можно повторить раньше
+    const pen = seen ? (age < 10 ? -1 : age < 180 ? -0.5 * lw : age < 1440 ? -0.18 * lw : 0) : 0;
     const sc = 0.5 * perr + 0.22 * due + 0.1 * (seen ? 0 : coverageNeed) + 0.08 * wk + 0.05 * lk + 0.05 * (sim > 0.35 ? sim : 0) + pen + (rnd() - 0.5) * 0.06;
     return { ix, sc };
   }).sort((a, b) => b.sc - a.sc);
@@ -440,7 +469,7 @@ export function simulateExam(ctx, pc, rnd = Math.random, sims = 1500) {
 
 // ───────────────────────── прогресс ─────────────────────────
 export function progress(ctx, st, now) {
-  let mastered = 0, learning = 0, due = 0, solid = 0, depth = 0;
+  let mastered = 0, learning = 0, due = 0, solid = 0, depth = 0, deferred = 0;
   const topics = Array.from({ length: ctx.nT }, () => ({ n: 0, seen: 0, mastered: 0, a: 0, att: 0 }));
   ctx.units.forEach((u, ix) => {
     const m = topics[u.tp[0]]; m.n++;
@@ -450,6 +479,7 @@ export function progress(ctx, st, now) {
     depth += Math.min(1, st.S[ix] / 21) * (st.lastWrong[ix] ? 0.5 : 1);
     if (st.S[ix] >= 14 && !st.lastWrong[ix]) { mastered++; m.mastered++; if (st.S[ix] >= 45) solid++; } else learning++;
     if (R < 0.85) due++;
+    if (isDeferred(st, ix, now)) deferred++;
   });
   const tickets = {};
   for (const t of Object.keys(ctx.tickets)) {
@@ -457,7 +487,7 @@ export function progress(ctx, st, now) {
     ctx.tickets[t].forEach((ix) => { if (st.n[ix]) { a++; if (!st.lastWrong[ix]) ok++; } });
     tickets[t] = { answered: a, ok };
   }
-  return { seen: st.seen, mastered, solid, learning, due, depth: depth / ctx.N, topics, tickets, errors: unresolvedErrors(ctx, st, now, 60).length };
+  return { seen: st.seen, mastered, solid, learning, due, deferred, depth: depth / ctx.N, topics, tickets, errors: unresolvedErrors(ctx, st, now, 60).length };
 }
 
 // ───────────────────────── анализ ошибок ─────────────────────────

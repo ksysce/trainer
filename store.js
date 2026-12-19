@@ -3,7 +3,7 @@ const K = { log: 'pdd.log', set: 'pdd.settings', nn: 'pdd.nn', ai: 'pdd.ai', sid
 const get = (k, d) => { try { const v = localStorage.getItem(k); return v ? JSON.parse(v) : d; } catch { return d; } };
 const put = (k, v) => { try { localStorage.setItem(k, JSON.stringify(v)); return true; } catch { return false; } };
 
-export const DEFAULTS = { cat: 'ab', theme: 'dark', shuffle: true, goal: 40, provider: 'none', key: '', model: 'claude-haiku-5-5', base: 'https://api.openai.com/v1' };
+export const DEFAULTS = { cat: 'ab', theme: 'dark', accent: null, icons: '3d', blobs: true, pattern: true, radius: 'm', fs: 'm', anim: true, shuffle: true, goal: 40, provider: 'none', key: '', model: 'claude-haiku-5-5', base: 'https://api.openai.com/v1' };
 
 export const store = {
   settings: () => ({ ...DEFAULTS, ...get(K.set, {}) }),
