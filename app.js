@@ -227,10 +227,10 @@ const VIEWS = {
     const td = today(), goal = A.settings.goal, alive = skAlive(), lvl = LV(A.settings.xp || 0), qs = quests(), qd = A.settings.qd, qdone = qs.filter((q) => qd && qd.d === dayIdx(Date.now()) && qd.c.includes(q.id)).length;
     return `<div class="row sp"><div><h1>ПДД · тренажёр</h1><p class="muted small">Категории ${A.settings.cat === 'ab' ? 'A, B, M' : 'C, D'} · ${ctx.N} вопросов</p></div>
       <div class="row" style="gap:6px"><button class="chip" data-act="go" data-to="path" title="Уровень, задания и награды">Ур. ${lvl}</button><button class="chip" data-act="go" data-to="path" title="Серия дней">${flameSvg(alive > 0, 18)}${alive ? alive + ' дн.' : 'серия 0'}</button></div></div>
-    <div class="card mt"><div class="row" style="gap:16px">${ring(first ? 0 : sim.pass, sim.pass > 0.75 ? 'var(--lime)' : sim.pass > 0.4 ? 'var(--orange)' : 'var(--rasp)')}
+    <div class="card mt ${!first && sim.pass > 0.75 ? 'glow' : ''}"><div class="row" style="gap:16px">${ring(first ? 0 : sim.pass, sim.pass > 0.75 ? 'var(--lime)' : sim.pass > 0.4 ? 'var(--orange)' : 'var(--rasp)')}
       <div class="grow"><b>Шанс сдать теорию</b><p class="muted small">${first ? 'Ответьте на 20 вопросов — алгоритм оценит ваш уровень.' : `В среднем ${sim.errors.toFixed(1)} ош. на билет · изучено ${pct(cov)}% базы · ${conf}`}</p></div></div>
       <button class="btn block mt" data-act="start" data-mode="${first ? 'diag' : 'smart'}">${first ? 'Пройти диагностику' : 'Умная тренировка'}</button></div>
-    <div class="card"><div class="row sp"><b>Сегодня</b><span class="small muted">${td} / ${goal} ответов</span></div><div class="bar mt"><i style="width:${Math.min(100, 100 * td / goal)}%"></i></div>
+    <div class="card ${td >= goal ? 'glow' : ''}"><div class="row sp"><b>Сегодня</b><span class="small ${td >= goal ? 'pass' : 'muted'}">${td >= goal ? 'норма выполнена · ' : ''}${td} / ${goal} ответов</span></div><div class="bar mt"><i style="width:${Math.min(100, 100 * td / goal)}%"></i></div>
       <div class="row mt" style="flex-wrap:wrap"><span class="chip">к повтору: ${pg.due}</span><span class="chip">ошибок: ${pg.errors}</span><span class="chip">выучено: ${pg.mastered}</span><span class="chip" title="3 верных подряд — вопрос откладывается">отложено: ${pg.deferred}</span><span class="chip">новых: ${ctx.N - st.seen}</span><button class="chip" data-act="go" data-to="path">задания: ${qdone}/${qs.length}</button></div></div>
     <h2>Режимы</h2><div class="grid2">
       ${tile('c-lime', 'bolt', 'Умная тренировка', 'Подбор под ваши ошибки', 'start', 'data-mode="smart"')}
@@ -318,7 +318,7 @@ const VIEWS = {
     const weakTbl = an.lift.weak?.length ? `<div class="card list" style="padding:6px 14px">${an.lift.weak.slice(0, 8).map((r) => `<div class="li"><div class="t">${esc(r.label)}<small>${r.e} ошибок из ${r.n} · в ${r.lift.toFixed(1)}× чаще среднего</small></div><b class="fail">${pct(r.rate)}%</b></div>`).join('')}</div>` : '';
     const ai = A.settings.provider !== 'none' && A.settings.key;
     return `<h1>Анализ</h1>
-    <div class="card"><div class="row" style="gap:16px">${ring(sim.pass, sim.pass > 0.75 ? 'var(--lime)' : sim.pass > 0.4 ? 'var(--orange)' : 'var(--rasp)')}<div class="grow"><b>Шанс сдать</b><p class="muted small">Точный расчёт по текущей оценке каждого вопроса, с правилами «+5 вопросов за ошибку». Ожидаемо ${sim.errors.toFixed(1)} ошибки на билет.</p></div></div>
+    <div class="card ${sim.pass > 0.75 ? 'glow' : ''}"><div class="row" style="gap:16px">${ring(sim.pass, sim.pass > 0.75 ? 'var(--lime)' : sim.pass > 0.4 ? 'var(--orange)' : 'var(--rasp)')}<div class="grow"><b>Шанс сдать</b><p class="muted small">Точный расчёт по текущей оценке каждого вопроса, с правилами «+5 вопросов за ошибку». Ожидаемо ${sim.errors.toFixed(1)} ошибки на билет.</p></div></div>
       <div class="row mt small muted" style="flex-wrap:wrap"><span class="chip">выучено ${pg.mastered}</span><span class="chip">в процессе ${pg.learning}</span><span class="chip">не встречались ${ctx.N - pg.seen}</span></div></div>
     <h2>Динамика</h2><div class="card">${chart}</div>
     <h2>Что показывает анализ ошибок</h2>${ins}${weakTbl ? '<h2>Слабые места в цифрах</h2>' + weakTbl : ''}
