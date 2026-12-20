@@ -473,6 +473,31 @@ export function simulateExam(ctx, pc, rnd = Math.random, sims = 1500) {
   return { pass: pass / sims, errors: errSum / sims };
 }
 
+/** Точный (детерминированный) расчёт шанса сдать: усредняет по всем 40 билетам, без случайности.
+ *  Правила: 0 ошибок — сдал; 1–2 ошибки — на каждую +5 вопросов из того же блока другого билета, все верно; 3+ — не сдал. */
+export function examReadiness(ctx, pc) {
+  const T = Object.keys(ctx.tickets).map(Number);
+  const blockOk = T.map((t) => [0, 1, 2, 3].map((b) => { let q = 1; for (let i = b * 5; i < b * 5 + 5; i++) q *= pc[ctx.tickets[t][i]]; return q; }));
+  const sumB = [0, 1, 2, 3].map((b) => blockOk.reduce((a, r) => a + r[b], 0));
+  let pass = 0, errors = 0;
+  T.forEach((t, k) => {
+    const list = ctx.tickets[t], ok = list.map((ix) => pc[ix]), er = ok.map((p) => 1 - p);
+    const Q = [0, 1, 2, 3].map((b) => (sumB[b] - blockOk[k][b]) / (T.length - 1));
+    const all = ok.reduce((a, p) => a * p, 1);
+    let one = 0, two = 0;
+    for (let i = 0; i < 20; i++) {
+      const wo = ok[i] > 1e-9 ? all / ok[i] : ok.reduce((a, p, j) => (j === i ? a : a * p), 1);
+      one += er[i] * wo * Q[Math.floor(i / 5)];
+      for (let j = i + 1; j < 20; j++) {
+        const w2 = ok.reduce((a, p, m) => (m === i || m === j ? a : a * p), 1);
+        two += er[i] * er[j] * w2 * Q[Math.floor(i / 5)] * Q[Math.floor(j / 5)];
+      }
+    }
+    pass += all + one + two; errors += er.reduce((a, b) => a + b, 0);
+  });
+  return { pass: pass / T.length, errors: errors / T.length };
+}
+
 // ───────────────────────── прогресс ─────────────────────────
 export function progress(ctx, st, now) {
   let mastered = 0, learning = 0, due = 0, solid = 0, depth = 0, deferred = 0;

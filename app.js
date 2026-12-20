@@ -1,4 +1,4 @@
-import { prepare, replay, applyAttempt, buildSession, computeProbs, simulateExam, progress, analyze, diagnose, neighbors,
+import { prepare, replay, applyAttempt, buildSession, computeProbs, examReadiness, progress, analyze, diagnose, neighbors,
   examExtra, requeue, trainNN, unresolvedErrors, nnWeight, frequentErrors } from './engine.js';
 import { MLP } from './nn.js';
 import { shuffle, pct, DAY, tokens } from './util.js';
@@ -150,7 +150,7 @@ const tile = (cls, ic, title, sub, act, data = '') => `<button class="tile" data
 const VIEWS = {
   home() {
     const { ctx, st } = A, now = Date.now(), pg = progress(ctx, st, now), pc = probs();
-    const sim = simulateExam(ctx, pc, Math.random, 600), first = st.glob.n < 20;
+    const sim = examReadiness(ctx, pc), first = st.glob.n < 20;
     const cov = st.seen / ctx.N, conf = cov < 0.2 ? 'оценка пока грубая' : cov < 0.6 ? 'оценка средней точности' : 'оценка надёжная';
     const td = today(), goal = A.settings.goal, sk = streak();
     return `<div class="row sp"><div><h1>ПДД · тренажёр</h1><p class="muted small">Категории ${A.settings.cat === 'ab' ? 'A, B, M' : 'C, D'} · ${ctx.N} вопросов</p></div>
@@ -209,7 +209,7 @@ const VIEWS = {
 
   stats() {
     const { ctx, st } = A, now = Date.now();
-    const pg = progress(ctx, st, now), an = analyze(ctx, st, now), pc = probs(), sim = simulateExam(ctx, pc, Math.random, 800);
+    const pg = progress(ctx, st, now), an = analyze(ctx, st, now), pc = probs(), sim = examReadiness(ctx, pc);
     // динамика по занятиям
     const by = new Map(); st.attempts.forEach((a) => { if (a.s) { const x = by.get(a.s) || { n: 0, ok: 0 }; x.n++; x.ok += a.ok; by.set(a.s, x); } });
     const pts = [...by.values()].filter((x) => x.n >= 5).slice(-24).map((x) => x.ok / x.n);
@@ -433,7 +433,7 @@ function finish(timeout = false) {
   let extra = '';
   if (R.mode === 'blitz') { const b = R.blitz, avg = b.times.length ? b.times.reduce((x, y) => x + y, 0) / b.times.length / 1000 : 0; A.settings.xp = (A.settings.xp || 0) + b.xp; store.saveSettings(A.settings); extra = `<div class="card"><div class="row sp"><div><div class="big">${b.xp}</div><span class="muted small">опыта (XP)</span></div><div><div class="big" style="font-size:32px">×${b.best}</div><span class="muted small">лучшее комбо</span></div><div><div class="big" style="font-size:32px">${avg.toFixed(1)} с</div><span class="muted small">среднее время</span></div></div><p class="muted small mt">Уровень ${Math.floor(Math.sqrt(A.settings.xp / 100)) + 1}</p></div>`; }
   if (acc >= 0.9 && rows.length >= 10) setTimeout(confetti, 350);
-  const sim = simulateExam(A.ctx, computeProbs(A.ctx, A.st, now, A.nn), Math.random, 500);
+  const sim = examReadiness(A.ctx, computeProbs(A.ctx, A.st, now, A.nn));
   const tcount = {}; uniqWrong.forEach((r) => A.ctx.units[r.ix].tp.forEach((t) => { tcount[t] = (tcount[t] || 0) + 1; }));
   const tops = Object.entries(tcount).sort((a, b) => b[1] - a[1]).slice(0, 3);
   shell(`<h1>${R.title}</h1>
@@ -492,7 +492,7 @@ const ACT = {
     btn.disabled = false;
   },
   async coach(d, btn) {
-    const box = $('#coachBox'), an = analyze(A.ctx, A.st), sim = simulateExam(A.ctx, probs(), Math.random, 500), pg = progress(A.ctx, A.st, Date.now());
+    const box = $('#coachBox'), an = analyze(A.ctx, A.st), sim = examReadiness(A.ctx, probs()), pg = progress(A.ctx, A.st, Date.now());
     const sum = `Шанс сдать по модели: ${pct(sim.pass)}%. Изучено ${pg.seen} из ${A.ctx.N}, выучено ${pg.mastered}, к повтору ${pg.due}, неисправленных ошибок ${pg.errors}.\nНаблюдения:\n` + an.insights.map((x) => `- ${x.title}: ${x.text}`).join('\n');
     btn.disabled = true; box.innerHTML = '<p class="muted">Составляю план…</p>';
     try { box.innerHTML = AI.md(await AI.coach(A.settings, sum)); } catch (e) { box.innerHTML = `<p class="fail">${esc(e.message)}</p>`; }
