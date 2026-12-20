@@ -445,6 +445,31 @@ function diagnostic(ctx, st, size, rnd) {
   return interleave(ctx, keys.map(({ t }) => byTopic[t][Math.floor(rnd() * byTopic[t].length)]));
 }
 
+/** Большая диагностика: size вопросов без повторов, равномерно по темам.
+ *  used — id вопросов из прошлых больших диагностик: их берём в последнюю очередь, поэтому раунды не пересекаются,
+ *  пока в базе есть свежие вопросы. Внутри темы предпочитаем реже виденные (больше новой информации для модели). */
+export function diagnostic100(ctx, st, used = new Set(), rnd = Math.random, size = 100) {
+  const key = (ix) => Math.min(st.n[ix] || 0, 6) * 2 + rnd();
+  const out = [];
+  // два прохода: сначала только свежие вопросы, и лишь если их не хватает — уже использованные
+  [false, true].forEach((useUsed) => {
+    const lists = Array.from({ length: ctx.nT }, () => []);
+    ctx.units.forEach((u, ix) => { if (used.has(u.id) === useUsed) lists[u.tp[0]].push(ix); });
+    lists.forEach((l) => l.sort((a, b) => key(a) - key(b)));
+    const pos = lists.map(() => 0);
+    for (let guard = 0; out.length < size && guard < size * 2 + ctx.nT; guard++) {
+      let moved = false;
+      for (const t of shuffle([...lists.keys()], rnd)) {
+        if (out.length >= size) break;
+        if (pos[t] < lists[t].length) { out.push(lists[t][pos[t]++]); moved = true; }
+      }
+      if (!moved) break;
+    }
+  });
+  const fresh = out.filter((ix) => !used.has(ctx.units[ix].id)).length;
+  return { list: interleave(ctx, out), fresh };
+}
+
 // ───────────────────────── экзамен ─────────────────────────
 /** Доп. вопросы: на каждый блок (по 5 вопросов) с ошибкой — тот же блок из другого билета. */
 export function examExtra(ctx, ticket, errBlocks, rnd = Math.random) {

@@ -1,4 +1,4 @@
-import { prepare, replay, applyAttempt, buildSession, computeProbs, examReadiness, progress, analyze, diagnose, neighbors,
+import { diagnostic100, prepare, replay, applyAttempt, buildSession, computeProbs, examReadiness, progress, analyze, diagnose, neighbors,
   examExtra, requeue, trainNN, unresolvedErrors, nnWeight, frequentErrors } from './engine.js';
 import { MLP } from './nn.js';
 import { shuffle, pct, DAY, tokens } from './util.js';
@@ -24,9 +24,12 @@ const ICON = {
   cross: I('<path d="M6 6l12 12M18 6L6 18"/>'),
   cards: I('<rect x="3" y="7" width="13" height="14" rx="3"/><path d="M8 7V6a2 2 0 012-2h9a2 2 0 012 2v9a2 2 0 01-2 2h-1"/>'),
   timer: I('<circle cx="12" cy="13.5" r="7.5"/><path d="M12 9.5v4l2.5 2M9.5 2.5h5"/>'),
+  snow: I('<path d="M12 3v18M4.5 7.5l15 9M19.5 7.5l-15 9M9.5 4.5L12 7l2.5-2.5M9.5 19.5L12 17l2.5 2.5"/>'),
+  target: I('<circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="5"/><circle cx="12" cy="12" r="1.2"/>'),
+  path: I('<path d="M5 21c0-6 14-6 14-12M5 21h0M19 9V3M19 3l-3 3M19 3l3 3"/>'),
   spark: I('<path d="M12 3l1.8 5.2L19 10l-5.2 1.8L12 17l-1.8-5.2L5 10l5.2-1.8zM19 16l.8 2.2L22 19l-2.2.8L19 22l-.8-2.2L16 19l2.2-.8z"/>'),
 };
-const MODE = { cards: 'c', cardtest: 'c', blitz: 'b', freq: 'f', freqx: 'f', smart: 's', diag: 'd', topic: 't', errors: 'e', review: 'r', ticket: 'k', exam: 'x' };
+const MODE = { diag100: 'd', cards: 'c', cardtest: 'c', blitz: 'b', freq: 'f', freqx: 'f', smart: 's', diag: 'd', topic: 't', errors: 'e', review: 'r', ticket: 'k', exam: 'x' };
 const A = { settings: store.settings(), ctx: null, st: null, log: [], nn: null, cache: {}, sel: null, training: false };
 let R = null; // текущая сессия
 
@@ -69,12 +72,75 @@ const ring = (p, color = 'var(--accent)', size = 104) => { const r = 44, c = 2 *
 const fmtExpl = (t) => esc(t);
 const dayKey = (t) => { const d = new Date(t); return d.getFullYear() * 400 + d.getMonth() * 32 + d.getDate(); };
 function today() { const k = dayKey(Date.now()); let n = 0; for (let i = A.log.length - 1; i >= 0 && dayKey(A.log[i].t) === k; i--) n++; return n; }
-function streak() {
-  const days = new Set(A.log.map((a) => dayKey(a.t))); let s = 0, d = new Date();
-  if (!days.has(dayKey(d))) d = new Date(d - DAY);
-  while (days.has(dayKey(d))) { s++; d = new Date(d - DAY); }
+
+
+// ───────── уровень, серия, задания ─────────
+let flameN = 0;
+const flameSvg = (on = true, sz = 22) => { const g = 'fg' + (++flameN); return `<svg class="flm${on ? '' : ' off'}" width="${sz}" height="${sz}" viewBox="0 0 24 24" aria-hidden="true"><defs><linearGradient id="${g}" x1="0" y1="1" x2="0" y2="0"><stop offset="0" stop-color="#ff3d77"/><stop offset=".5" stop-color="#ff8a2a"/><stop offset="1" stop-color="#ffd86b"/></linearGradient></defs><path class="fo" d="M12 2c1 3.500 5.500 5.800 5.500 11a5.500 5.500 0 0 1-11 0c0-2.200 1-3.800 2.200-5 .2 1.600.9 2.600 1.900 3C10.200 8 10.500 4.500 12 2z" fill="url(#${g})"/><path class="fi" d="M12 21a3.200 3.200 0 0 1-3.200-3.200c0-1.800 1.600-2.600 2.200-4.300 1.600 1 4.200 2.600 4.200 4.300A3.200 3.200 0 0 1 12 21z" fill="#fff1b8"/></svg>`; };
+const LV = (xp) => Math.floor(Math.sqrt(xp / 100)) + 1, LV_XP = (l) => (l - 1) * (l - 1) * 100;
+const TITLES = ['Новичок', 'Ученик', 'Практикант', 'Водитель', 'Знаток знаков', 'Знаток ПДД', 'Эксперт', 'Мастер', 'Гуру дороги', 'Легенда'];
+const lvTitle = (l) => TITLES[Math.min(l - 1, TITLES.length - 1)];
+const dayIdx = (t) => Math.floor((t - new Date(t).getTimezoneOffset() * 60000) / DAY);
+const MIN_DAY = () => Math.min(10, A.settings.goal || 40);
+const MAX_FREEZE = 3;
+/** Состояние серии: хранится в настройках; для старых данных считается по журналу. */
+function skState() {
+  let s = A.settings.sk;
+  if (!s) {
+    const days = new Set(A.log.map((a) => dayIdx(a.t))); let last = -1e9, c = 0;
+    if (days.size) { last = Math.max(...days); for (let d = last; days.has(d); d--) c++; }
+    s = A.settings.sk = { count: c, last, fr: 0, best: c, at: 0 };
+  }
   return s;
 }
+/** Сколько дней серии видно сейчас (серия «жива», если пропущенные дни можно закрыть заморозками). */
+function skAlive(now = Date.now()) { const s = skState(), gap = dayIdx(now) - s.last; return gap <= 1 || gap - 1 <= s.fr ? s.count : 0; }
+const skMult = (alive) => 1 + Math.min(0.3, Math.floor(alive / 7) * 0.1);
+function saveSettings() { store.saveSettings(A.settings); }
+function grantXP(n, silent = true) {
+  const before = LV(A.settings.xp || 0); A.settings.xp = (A.settings.xp || 0) + Math.round(n);
+  const after = LV(A.settings.xp);
+  if (after > before) {
+    const s = skState(); let msg = `Уровень ${after}: ${lvTitle(after)}`;
+    for (let l = before + 1; l <= after; l++) if (l % 2 === 0 && s.fr < MAX_FREEZE) { s.fr++; msg += ' · +1 заморозка серии'; }
+    toast(msg, 3400); if (A.settings.anim !== false) setTimeout(confetti, 200);
+  }
+  saveSettings();
+}
+function touchStreak() {
+  const s = skState(), t = dayIdx(Date.now()); if (s.last === t || today() < MIN_DAY()) return;
+  const gap = t - s.last, miss = gap - 1;
+  if (gap === 1) s.count++;
+  else if (miss <= s.fr) { s.fr -= miss; s.count++; toast('Заморозка сохранила серию', 3000); }
+  else s.count = 1;
+  s.last = t; s.best = Math.max(s.best, s.count);
+  if (s.count % 7 === 0 && s.at !== s.count) { s.at = s.count; if (s.fr < MAX_FREEZE) s.fr++; grantXP(50); toast(`Серия ${s.count} дн.: +50 XP и заморозка`, 3400); }
+  saveSettings();
+}
+/** Задания дня: считаются по журналу за сегодня, награда выдаётся один раз. */
+function quests() {
+  const t = dayIdx(Date.now()), goal = A.settings.goal || 40, seen = new Map(), ses = {};
+  let ans = 0, fixed = 0, rev = 0;
+  for (const a of A.log) {
+    const p = seen.get(a.q);
+    if (dayIdx(a.t) === t) { ans++; if (a.ok && p) { if (!p.ok) fixed++; else if (dayIdx(p.t) < t) rev++; } if (a.s) { const x = ses[a.s] || (ses[a.s] = { n: 0, ok: 0 }); x.n++; x.ok += a.ok; } }
+    seen.set(a.q, { ok: a.ok, t: a.t });
+  }
+  const good = Object.values(ses).some((x) => x.n >= 10 && x.ok / x.n >= 0.9) ? 1 : 0;
+  const errs = unresolvedErrors(A.ctx, A.st, Date.now(), 60).length;
+  const q = [{ id: 'a', t: `Ответить на ${goal} вопросов`, v: ans, n: goal, xp: 40 }];
+  if (errs || fixed) q.push({ id: 'f', t: 'Исправить 3 ошибки', v: fixed, n: 3, xp: 30 });
+  q.push({ id: 'r', t: 'Повторить 8 знакомых вопросов', v: rev, n: 8, xp: 30 }, { id: 's', t: 'Сессия от 10 вопросов на 90%+', v: good, n: 1, xp: 30 });
+  return q;
+}
+function checkQuests() {
+  const t = dayIdx(Date.now()); let qd = A.settings.qd; if (!qd || qd.d !== t) qd = A.settings.qd = { d: t, c: [] };
+  const list = quests(); let got = 0, names = [];
+  list.forEach((q) => { if (q.v >= q.n && !qd.c.includes(q.id)) { qd.c.push(q.id); got += q.xp; names.push(q.t); } });
+  if (got) { if (list.every((q) => qd.c.includes(q.id)) && !qd.all) { qd.all = 1; got += 50; names.push('все задания дня'); } grantXP(got); toast(`Задание выполнено · +${got} XP`, 3000); }
+}
+
+function dgState() { const c = A.settings.cat, all = A.settings.dg || (A.settings.dg = {}); return all[c] || (all[c] = { used: [], rounds: 0, cycle: 0, hist: [] }); }
 
 // ───────── данные ─────────
 const dataCache = {};
@@ -93,9 +159,11 @@ const probs = () => (A.cache.pc ||= computeProbs(A.ctx, A.st, Date.now(), A.nn))
 const invalidate = () => { A.cache = {}; };
 
 function record(ix, dp, ch, ms) {
-  const u = A.ctx.units[ix], ok = ch === u.c;
+  const u = A.ctx.units[ix], ok = ch === u.c, wasWrong = !!A.st.lastWrong[ix];
   const a = { q: u.id, t: Date.now(), ok: ok ? 1 : 0, ch, dp, ms: Math.min(ms, 120000), m: MODE[R.mode] || 's', s: R.sid, p: R.answered };
   A.log.push(a); applyAttempt(A.ctx, A.st, a); store.saveLog(A.log); invalidate();
+  if (R.mode !== 'blitz') grantXP((ok ? (wasWrong ? 8 : 4) : 2) * skMult(skAlive()));
+  touchStreak(); checkQuests();
   return ok;
 }
 
@@ -143,7 +211,7 @@ document.fonts?.ready.then(() => { if (tabCur) { const c = tabCur; delete $('#ta
 function route() {
   if (!A.ctx) return;
   const name = (location.hash.replace('#/', '') || 'home').split('?')[0];
-  const v = VIEWS[name] || VIEWS.home, cur = VIEWS[name] ? (name === 'frequent' ? 'errors' : name === 'topics' ? 'home' : name) : 'home';
+  const v = VIEWS[name] || VIEWS.home, cur = VIEWS[name] ? (name === 'frequent' ? 'errors' : (name === 'topics' || name === 'path') ? 'home' : name) : 'home';
   $('#app').innerHTML = v(); renderTabs(cur); window.scrollTo(0, 0); fx();
 }
 
@@ -156,14 +224,14 @@ const VIEWS = {
     const { ctx, st } = A, now = Date.now(), pg = progress(ctx, st, now), pc = probs();
     const sim = examReadiness(ctx, pc), first = st.glob.n < 20;
     const cov = st.seen / ctx.N, conf = cov < 0.2 ? 'оценка пока грубая' : cov < 0.6 ? 'оценка средней точности' : 'оценка надёжная';
-    const td = today(), goal = A.settings.goal, sk = streak();
+    const td = today(), goal = A.settings.goal, alive = skAlive(), lvl = LV(A.settings.xp || 0), qs = quests(), qd = A.settings.qd, qdone = qs.filter((q) => qd && qd.d === dayIdx(Date.now()) && qd.c.includes(q.id)).length;
     return `<div class="row sp"><div><h1>ПДД · тренажёр</h1><p class="muted small">Категории ${A.settings.cat === 'ab' ? 'A, B, M' : 'C, D'} · ${ctx.N} вопросов</p></div>
-      <div class="row" style="gap:6px"><span class="chip" title="Опыт за блиц">Ур. ${Math.floor(Math.sqrt((A.settings.xp || 0) / 100)) + 1}</span><span class="chip">${sk ? '<span class="flame">🔥</span> ' + sk + ' дн.' : 'серия 0'}</span></div></div>
+      <div class="row" style="gap:6px"><button class="chip" data-act="go" data-to="path" title="Уровень, задания и награды">Ур. ${lvl}</button><button class="chip" data-act="go" data-to="path" title="Серия дней">${flameSvg(alive > 0, 18)}${alive ? alive + ' дн.' : 'серия 0'}</button></div></div>
     <div class="card mt"><div class="row" style="gap:16px">${ring(first ? 0 : sim.pass, sim.pass > 0.75 ? 'var(--lime)' : sim.pass > 0.4 ? 'var(--orange)' : 'var(--rasp)')}
       <div class="grow"><b>Шанс сдать теорию</b><p class="muted small">${first ? 'Ответьте на 20 вопросов — алгоритм оценит ваш уровень.' : `В среднем ${sim.errors.toFixed(1)} ош. на билет · изучено ${pct(cov)}% базы · ${conf}`}</p></div></div>
       <button class="btn block mt" data-act="start" data-mode="${first ? 'diag' : 'smart'}">${first ? 'Пройти диагностику' : 'Умная тренировка'}</button></div>
     <div class="card"><div class="row sp"><b>Сегодня</b><span class="small muted">${td} / ${goal} ответов</span></div><div class="bar mt"><i style="width:${Math.min(100, 100 * td / goal)}%"></i></div>
-      <div class="row mt" style="flex-wrap:wrap"><span class="chip">к повтору: ${pg.due}</span><span class="chip">ошибок: ${pg.errors}</span><span class="chip">выучено: ${pg.mastered}</span><span class="chip" title="3 верных подряд — вопрос откладывается">отложено: ${pg.deferred}</span><span class="chip">новых: ${ctx.N - st.seen}</span></div></div>
+      <div class="row mt" style="flex-wrap:wrap"><span class="chip">к повтору: ${pg.due}</span><span class="chip">ошибок: ${pg.errors}</span><span class="chip">выучено: ${pg.mastered}</span><span class="chip" title="3 верных подряд — вопрос откладывается">отложено: ${pg.deferred}</span><span class="chip">новых: ${ctx.N - st.seen}</span><button class="chip" data-act="go" data-to="path">задания: ${qdone}/${qs.length}</button></div></div>
     <h2>Режимы</h2><div class="grid2">
       ${tile('c-lime', 'bolt', 'Умная тренировка', 'Подбор под ваши ошибки', 'start', 'data-mode="smart"')}
       ${tile('c-rasp', 'flag', 'Экзамен', '20 вопросов, 20 минут', 'exam')}
@@ -173,6 +241,7 @@ const VIEWS = {
       ${tile('c-teal', 'book', 'Темы', `${ctx.nT} разделов`, 'go', 'data-to="topics"')}
       ${tile('c-rasp', 'err', 'Частые ошибки', 'Один билет из самых трудных', 'go', 'data-to="frequent"')}
       ${tile('c-org', 'err', 'Работа над ошибками', `${pg.errors} в очереди`, 'start', 'data-mode="errors"')}
+      ${tile('c-lime', 'target', 'Диагностика ×100', '100 вопросов по всем темам', 'start', 'data-mode="diag100"')}
       ${tile('c-blue', 'redo', 'Повторение', `${pg.due} пора освежить`, 'start', 'data-mode="review"')}
       ${tile('c-lime', 'stats', 'Анализ', 'Слабые места и прогноз', 'go', 'data-to="stats"')}
     </div>`;
@@ -211,6 +280,24 @@ const VIEWS = {
     <div class="card list mt" style="padding:6px 14px">${rows.map((r, i) => { const u = ctx.units[r.ix]; return `<div class="li"><span class="chip">${i + 1}</span><div class="t">${esc(u.q)}<small>${esc(ctx.topics[u.tp[0]])} · ошибок ${r.wrong} из ${r.n}</small><div class="bar rasp" style="margin-top:6px"><i style="width:${100 * r.wrong / r.n}%"></i></div></div></div>`; }).join('')}</div>`;
   },
 
+  path() {
+    const xp = A.settings.xp || 0, l = LV(xp), lo = LV_XP(l), hi = LV_XP(l + 1), s = skState(), alive = skAlive(), now = Date.now();
+    const td = today(), need = MIN_DAY(), mult = skMult(alive), qs = quests(), qd = A.settings.qd, done = (q) => qd && qd.d === dayIdx(now) && qd.c.includes(q.id);
+    const nextMs = (Math.floor(alive / 7) + 1) * 7, ms = [7, 14, 21, 30].map((d) => `<span class="chip ${alive >= d ? 'on' : ''}">${d} дн.</span>`).join('');
+    return `<div class="row sp"><h1>Путь</h1><button class="btn small ghost" data-act="go" data-to="home">Назад</button></div>
+    <div class="card"><div class="row sp"><div><span class="muted small">Уровень</span><div class="big" style="font-size:40px">${l}</div></div><div style="text-align:right"><b>${lvTitle(l)}</b><p class="muted small">${xp} XP</p></div></div>
+      <div class="bar mt"><i style="width:${100 * (xp - lo) / (hi - lo)}%"></i></div><p class="muted small mt">До уровня ${l + 1}: ${hi - xp} XP${(l + 1) % 2 === 0 ? ' · награда: заморозка серии' : ''}</p></div>
+    <div class="card"><div class="row" style="gap:14px">${flameSvg(alive > 0, 54)}<div class="grow"><div class="big" style="font-size:34px">${alive}<span class="muted small" style="margin-left:8px">дн. подряд</span></div><p class="muted small">Рекорд: ${s.best} дн.</p></div>
+      <div class="frz" title="Заморозки пропущенных дней">${Array.from({ length: MAX_FREEZE }, (_, i) => `<span class="${i < s.fr ? 'on' : ''}">${ICON.snow}</span>`).join('')}</div></div>
+      <div class="bar rasp mt"><i style="width:${Math.min(100, 100 * td / need)}%"></i></div>
+      <p class="muted small mt">${td >= need ? 'Сегодня серия засчитана.' : `Серия засчитывается от ${need} ответов за день: сегодня ${td}.`}${alive >= 7 ? ` Бонус серии: ×${mult.toFixed(1)} к XP.` : ''}</p>
+      <div class="row mt" style="flex-wrap:wrap">${ms}</div><p class="muted small mt">Следующая веха — ${nextMs} дн.: +50 XP и заморозка.</p></div>
+    <h2>Задания на сегодня</h2><div class="card">${qs.map((q) => `<div class="qs ${done(q) ? 'done' : ''}"><div class="row sp"><span>${done(q) ? ICON.check.replace('<svg', '<svg width="16" height="16"') : ''} ${esc(q.t)}</span><span class="muted small">+${q.xp} XP</span></div><div class="bar mt"><i style="width:${Math.min(100, 100 * q.v / q.n)}%"></i></div><span class="muted small">${Math.min(q.v, q.n)} / ${q.n}</span></div>`).join('')}
+      <p class="muted small mt">Все задания дня — ещё +50 XP.</p></div>
+    <h2>Зачем это нужно</h2><div class="card muted small"><p><b>Серия.</b> Знания держатся на регулярных повторах: алгоритм выбирает вопросы по тому, что вы начали забывать. Пропуск дня сбивает расписание повторов, поэтому серия — это страховка от пропусков, а не украшение.</p>
+      <p><b>Заморозка</b> закрывает пропущенный день, чтобы серия не сгорела. Даётся за каждые 7 дней серии и за каждый чётный уровень, хранится до ${MAX_FREEZE}.</p>
+      <p><b>XP</b> начисляется за любую учёбу: 2 за ответ, 4 за верный, 8 за верный ответ на вопрос, где вы ошибались. Серия 7 / 14 / 21 дней даёт ×1.1 / ×1.2 / ×1.3. Большая диагностика — +100 XP.</p></div>`;
+  },
   stats() {
     const { ctx, st } = A, now = Date.now();
     const pg = progress(ctx, st, now), an = analyze(ctx, st, now), pc = probs(), sim = examReadiness(ctx, pc);
@@ -231,13 +318,14 @@ const VIEWS = {
     const weakTbl = an.lift.weak?.length ? `<div class="card list" style="padding:6px 14px">${an.lift.weak.slice(0, 8).map((r) => `<div class="li"><div class="t">${esc(r.label)}<small>${r.e} ошибок из ${r.n} · в ${r.lift.toFixed(1)}× чаще среднего</small></div><b class="fail">${pct(r.rate)}%</b></div>`).join('')}</div>` : '';
     const ai = A.settings.provider !== 'none' && A.settings.key;
     return `<h1>Анализ</h1>
-    <div class="card"><div class="row" style="gap:16px">${ring(sim.pass, sim.pass > 0.75 ? 'var(--lime)' : sim.pass > 0.4 ? 'var(--orange)' : 'var(--rasp)')}<div class="grow"><b>Шанс сдать</b><p class="muted small">Моделирование 800 экзаменов по текущей оценке каждого вопроса, с правилами «+5 вопросов за ошибку». Ожидаемо ${sim.errors.toFixed(1)} ошибки на билет.</p></div></div>
+    <div class="card"><div class="row" style="gap:16px">${ring(sim.pass, sim.pass > 0.75 ? 'var(--lime)' : sim.pass > 0.4 ? 'var(--orange)' : 'var(--rasp)')}<div class="grow"><b>Шанс сдать</b><p class="muted small">Точный расчёт по текущей оценке каждого вопроса, с правилами «+5 вопросов за ошибку». Ожидаемо ${sim.errors.toFixed(1)} ошибки на билет.</p></div></div>
       <div class="row mt small muted" style="flex-wrap:wrap"><span class="chip">выучено ${pg.mastered}</span><span class="chip">в процессе ${pg.learning}</span><span class="chip">не встречались ${ctx.N - pg.seen}</span></div></div>
     <h2>Динамика</h2><div class="card">${chart}</div>
     <h2>Что показывает анализ ошибок</h2>${ins}${weakTbl ? '<h2>Слабые места в цифрах</h2>' + weakTbl : ''}
     <h2>Нейросеть</h2><div class="card"><p>${meta ? `Обучена на ${meta.n} ваших ответах. ${meta.auc != null ? `Качество на отложенных ответах: AUC ${meta.auc.toFixed(2)} (0.5 — угадывание). Влияет на подбор с весом ${pct(w)}%.` : 'Качество пока не проверено.'}` : 'Ещё не обучена: нужно хотя бы 40 ответов.'}</p>
       <p class="muted small">Небольшая сеть работает прямо в браузере и учится только на ваших ответах. Если её прогнозы не лучше угадывания, вес автоматически снижается до нуля.</p>
-      <button class="btn small ghost mt" data-act="train" ${A.training ? 'disabled' : ''}>${A.training ? 'Обучается…' : 'Переобучить'}</button></div>
+      <div class="row mt" style="flex-wrap:wrap"><button class="btn small ghost" data-act="train" ${A.training ? 'disabled' : ''}>${A.training ? 'Обучается…' : 'Переобучить'}</button><button class="btn small" data-act="start" data-mode="diag100">Диагностика ×100</button></div>
+      <p class="muted small mt">Диагностика: 100 новых для вас вопросов по всем темам, без подсказок. Раунды не повторяются, а после каждого модель переобучается — чем больше раундов, тем точнее прогноз. ${dgState().rounds ? `Пройдено раундов: ${dgState().rounds}.` : ''}</p></div>
     <h2>План от ИИ</h2><div class="card"><p class="muted small">Отправляет в ИИ только обезличенную сводку (темы и проценты), без ваших ответов.</p>${ai ? '<button class="btn small mt" data-act="coach">Составить план на неделю</button><div id="coachBox" class="ai mt"></div>' : '<p class="muted small">Нужен ключ в «Ещё → ИИ-помощник».</p>'}</div>`;
   },
 
@@ -274,16 +362,18 @@ const VIEWS = {
 function start(mode, o = {}) {
   if (!A.imgs) { toast('Загружаю картинки…'); A.imgP.then(() => start(mode, o)); return; }
   if (mode === 'smart' && A.st.glob.n < 20) mode = 'diag';
-  const size = o.size || (mode === 'cards' || mode === 'blitz' ? 12 : 20), topic = o.topic ?? null, ticket = o.t || null;
+  const size = o.size || (mode === 'diag100' ? 100 : mode === 'cards' || mode === 'blitz' ? 12 : 20), topic = o.topic ?? null, ticket = o.t || null;
   let list;
   const bmode = mode === 'freqx' ? 'freq' : mode === 'blitz' ? 'smart' : mode;
   if (mode === 'exam') {
     const t = ticket || 1 + Math.floor(Math.random() * 40); list = A.ctx.tickets[t].slice(); o.t = t;
+  } else if (mode === 'diag100') {
+    const r = diagnostic100(A.ctx, A.st, new Set(dgState().used)); list = r.list; o.fresh = r.fresh;
   } else list = buildSession(A.ctx, A.st, { mode: bmode, size, topic, ticket, pc: probs(), nn: A.nn, now: Date.now() });
   if (!list.length) return toast(mode.startsWith('freq') ? 'Пока нет ошибок для билета' : mode === 'errors' ? 'Неисправленных ошибок нет' : mode === 'review' ? 'Повторять пока нечего' : 'Нет подходящих вопросов');
   R = { kind: mode === 'cards' ? 'cards' : 'mc', cardRes: {}, blitz: { combo: 0, best: 0, xp: 0, times: [] }, mode, topic, ticket: o.t || ticket, queue: list.map((ix) => ({ ix, rep: 0 })), cur: 0, rows: [], sid: store.nextSid(), answered: 0,
-    feedback: !['exam', 'freqx'].includes(mode), adaptive: !['ticket', 'exam', 'diag', 'freq', 'freqx', 'cards', 'blitz'].includes(mode), shuffle: A.settings.shuffle && !['ticket', 'exam', 'freqx'].includes(mode),
-    phase: 'main', title: { smart: 'Умная тренировка', diag: 'Диагностика', topic: A.ctx.topics[topic] || '', errors: 'Работа над ошибками', cards: 'Карточки', blitz: 'Блиц', freq: 'Билет частых ошибок', freqx: 'Частые ошибки · как экзамен', review: 'Повторение', ticket: `Билет ${ticket}`, exam: `Экзамен · билет ${o.t}` }[mode], mainLen: list.length };
+    feedback: !['exam', 'freqx', 'diag100'].includes(mode), adaptive: !['ticket', 'exam', 'diag', 'diag100', 'freq', 'freqx', 'cards', 'blitz'].includes(mode), shuffle: A.settings.shuffle && !['ticket', 'exam', 'freqx'].includes(mode), simBefore: mode === 'diag100' ? examReadiness(A.ctx, probs()) : null, nnBefore: A.nn ? { ...A.nn.meta } : null, nBefore: A.log.length,
+    phase: 'main', title: { diag100: 'Диагностика · 100 вопросов', smart: 'Умная тренировка', diag: 'Диагностика', topic: A.ctx.topics[topic] || '', errors: 'Работа над ошибками', cards: 'Карточки', blitz: 'Блиц', freq: 'Билет частых ошибок', freqx: 'Частые ошибки · как экзамен', review: 'Повторение', ticket: `Билет ${ticket}`, exam: `Экзамен · билет ${o.t}` }[mode], mainLen: list.length };
   if (mode === 'exam' || mode === 'freqx') R.deadline = Date.now() + 20 * 60000;
   $('#run').hidden = false; $('#tabs').hidden = true; document.body.style.overflow = 'hidden';
   R.timer = setInterval(tick, 500); R.kind === 'cards' ? showCard() : showQ();
@@ -385,43 +475,69 @@ function feedback(ix, ch, ok, ms) {
   return h + `<div class="sticky"><button class="btn block" data-act="next">${last ? 'Завершить' : 'Дальше'}</button></div></div>`;
 }
 // ───────── карточки ─────────
+// Цель — понять правило, а не выучить формулировку: картинка всегда на виду, ответ → суть → «почему» своими словами,
+// «не путать с похожим», самооценка из трёх ступеней и проверка на ПОХОЖИХ вопросах.
+const qimg = (u, c = '') => (u.im ? `<img class="qimg ${c}" src="${A.imgs[u.im] || ''}" alt="Иллюстрация к вопросу" onerror="this.remove()">` : '');
+function gist(u) { const first = u.e.split('\n')[0].replace(/\s*\((?:[^()]*(?:пункт|п\.|раздел|приложени|статья|ст\.)[^()]*)\)?\.?\s*$/i, '').trim(), m = first.match(/^(.+?[.!?])(?=\s|\(|$)/), g = (m ? m[1] : first).replace(/\s*\(.*$/, ''); return g.length > 230 ? g.slice(0, 227) + '…' : g; }
+const normA = (t) => tokens(t).join(' ');
+function contrast(ix) {
+  const { ctx } = A, u = ctx.units[ix], me = normA(u.a[u.c]);
+  const n = neighbors(ctx, ix, 4, 0.3).find((x) => { const v = ctx.units[x.ix]; return normA(v.a[v.c]) !== me; });
+  if (!n) return '';
+  const v = ctx.units[n.ix];
+  return `<details class="sim"><summary>Не путать с похожим</summary><p>${esc(v.q)}</p><p><b>Там верно:</b> ${esc(v.a[v.c])}</p><p class="muted small">Сравните: чем эта ситуация отличается от вашей карточки?</p></details>`;
+}
 function showCard() {
   const it = R.queue[R.cur]; if (!it) return endCards();
   const u = A.ctx.units[it.ix]; R.flipped = false; R.shownAt = Date.now();
   shell(`<div class="qa"><div class="row sp small muted"><span>Карточки</span><span>${R.cur + 1} / ${R.queue.length}</span></div>
-    <div class="fc" id="fc" data-act="flip">${it.rep ? '<span class="chip on">Ещё раз</span>' : ''}
-      ${u.im ? `<img class="qimg" src="${A.imgs[u.im] || ''}" alt="Иллюстрация к вопросу" onerror="this.remove()">` : ''}
+    <div class="fc" id="fc" data-act="flip"><div class="row" style="gap:6px;flex-wrap:wrap"><span class="chip">${esc(A.ctx.topics[u.tp[0]])}</span>${it.rep ? '<span class="chip on">Ещё раз: поймите «почему»</span>' : ''}</div>
+      ${qimg(u)}
       <div class="qtext">${esc(u.q)}</div>
-      <p class="hint">Сначала вспомните ответ про себя. Потом нажмите на карточку.</p></div><div id="fcb"></div></div>`, 100 * R.cur / R.queue.length);
+      <p class="hint">Вспомните ответ и подумайте, почему он такой. Потом откройте карточку.</p></div>
+    <div id="fcb"><button class="btn block mt" data-act="flip">Показать ответ</button></div></div>`, 100 * R.cur / R.queue.length);
 }
 function flipCard() {
   if (R.flipped || R.justSwiped) return; R.flipped = true;
-  const u = A.ctx.units[R.queue[R.cur].ix], cz = cloze(u), fc = $('#fc');
-  fc.innerHTML = `<div class="back"><div class="muted small">${esc(u.q)}</div><div class="ans">${esc(u.a[u.c])}</div><div class="expl">${cz || esc(u.e)}</div>${cz ? '<button class="btn small ghost mt" data-act="czall">Показать все слова</button>' : ''}${u.r ? `<div class="refs"><span class="chip">${esc(u.r)}</span></div>` : ''}</div>`;
-  $('#fcb').innerHTML = `<div class="row mt"><button class="btn ghost grow" data-act="cknow" data-v="0">✕ Не знал</button><button class="btn grow" data-act="cknow" data-v="1">✓ Знал</button></div><p class="hint">или смахните карточку: влево — не знал, вправо — знал</p>`;
+  const it = R.queue[R.cur], u = A.ctx.units[it.ix], fc = $('#fc');
+  fc.innerHTML = `<div class="back">${qimg(u, 'sm')}<div class="muted small">${esc(u.q)}</div><div class="ans">${esc(u.a[u.c])}</div>
+    <div class="gist"><span class="muted small">Суть</span><div>${esc(gist(u))}</div></div>
+    <div id="why"><button class="btn small ghost mt" data-act="why">Почему так? Объясните себе → разбор</button></div>
+    ${contrast(it.ix)}</div>`;
+  $('#fcb').innerHTML = `<p class="hint">Оцените честно. «Не уверен» — если помните ответ, но не причину.</p><div class="row rates"><button class="btn ghost rate bad" data-act="cknow" data-v="0">Не знал</button><button class="btn ghost rate" data-act="cknow" data-v="1">Не уверен</button><button class="btn rate" data-act="cknow" data-v="2">Понимаю</button></div><p class="hint">или смахните: влево — не знал, вправо — понимаю</p>`;
   let x0 = null, dx = 0;
-  fc.onpointerdown = (e) => { x0 = e.clientX; dx = 0; fc.style.transition = 'none'; };
+  fc.onpointerdown = (e) => { if (e.target.closest('button,summary,.cz')) return; x0 = e.clientX; dx = 0; fc.style.transition = 'none'; };
   fc.onpointermove = (e) => { if (x0 === null) return; dx = e.clientX - x0; if (Math.abs(dx) > 8) { try { fc.setPointerCapture(e.pointerId); } catch {} } fc.style.transform = `translateX(${dx}px) rotate(${dx / 20}deg)`; fc.dataset.dir = dx > 45 ? 'r' : dx < -45 ? 'l' : ''; };
   fc.onpointerup = () => { if (x0 === null) return; x0 = null; fc.style.transition = 'transform .25s, border-color .2s'; R.justSwiped = Math.abs(dx) > 8; setTimeout(() => { if (R) R.justSwiped = false; }, 60);
-    if (Math.abs(dx) > 90) { const r = dx > 0; fc.style.transform = `translateX(${r ? '130%' : '-130%'}) rotate(${r ? 18 : -18}deg)`; setTimeout(() => cardMark(r), 200); } else { fc.style.transform = ''; fc.dataset.dir = ''; } };
+    if (Math.abs(dx) > 90) { const r = dx > 0; fc.style.transform = `translateX(${r ? '130%' : '-130%'}) rotate(${r ? 18 : -18}deg)`; setTimeout(() => cardMark(r ? 2 : 0), 200); } else { fc.style.transform = ''; fc.dataset.dir = ''; } };
 }
-function cardMark(known) {
+/** Шаг «объясните себе»: сначала мысленно сформулируйте причину, потом сверьтесь с разбором (ключевые слова скрыты). */
+function cardWhy() {
+  const u = A.ctx.units[R.queue[R.cur].ix], cz = cloze(u), refs = [...new Set([u.r, ...u.cl.map((c) => 'п. ' + c)].filter(Boolean))];
+  $('#why').innerHTML = `<div class="expl mt">${cz || esc(u.e)}</div>${cz ? '<button class="btn small ghost mt" data-act="czall">Показать все слова</button>' : ''}${refs.length ? `<details class="sim"><summary>Где это в ПДД (необязательно)</summary><div class="refs">${refs.map((r) => `<span class="chip">${esc(r)}</span>`).join('')}</div><p class="muted small">Номер пункта знать не нужно, важно понимать правило.</p></details>` : ''}`;
+}
+function cardMark(v) {
   if (!R || !R.flipped) return; R.flipped = false;
   const it = R.queue[R.cur], ms = Date.now() - R.shownAt;
-  if (!known) {
+  if (v === 0) {
     if (!(it.ix in R.cardRes)) { record(it.ix, undefined, undefined, ms); R.answered++; }
-    R.cardRes[it.ix] = false;
+    R.cardRes[it.ix] = 0;
     if ((it.rep || 0) < 2) R.queue.splice(Math.min(R.queue.length, R.cur + 5), 0, { ix: it.ix, rep: (it.rep || 0) + 1 });
-  } else if (!(it.ix in R.cardRes)) R.cardRes[it.ix] = true;
+  } else if (v === 1) {
+    R.cardRes[it.ix] = Math.min(R.cardRes[it.ix] ?? 1, 1);
+    if (!it.rep) R.queue.splice(Math.min(R.queue.length, R.cur + 6), 0, { ix: it.ix, rep: 1 });
+  } else if (!(it.ix in R.cardRes)) R.cardRes[it.ix] = 2;
   R.cur++; showCard();
 }
 function endCards() {
-  const ids = Object.keys(R.cardRes).map(Number), unknown = ids.filter((ix) => !R.cardRes[ix]);
-  const known = shuffle(ids.filter((ix) => R.cardRes[ix])).slice(0, Math.max(3, Math.ceil(unknown.length / 2)));
-  const test = shuffle([...unknown, ...known]);
-  if (!test.length) { shell('<h1>Карточки</h1><div class="card"><b>Колода пуста</b></div><button class="btn block mt" data-act="quit">Домой</button>', 100); return; }
-  Object.assign(R, { mode: 'cardtest', kind: 'mc', title: 'Проверка карточек', queue: test.map((ix) => ({ ix, rep: 0 })), cur: 0, rows: [], feedback: true, adaptive: false, shuffle: A.settings.shuffle, mainLen: test.length });
-  toast(`Теперь проверим себя: ${test.length} вопросов (в том числе ${known.length} из «знал»)`, 3200); showQ();
+  const ids = Object.keys(R.cardRes).map(Number), weak = ids.filter((ix) => R.cardRes[ix] < 2), good = ids.filter((ix) => R.cardRes[ix] === 2);
+  if (!ids.length) { shell('<h1>Карточки</h1><div class="card"><b>Колода пуста</b></div><button class="btn block mt" data-act="quit">Домой</button>', 100); return; }
+  const idset = new Set(ids), known = shuffle(good).slice(0, Math.max(3, Math.ceil(weak.length / 2)));
+  // проверяем понимание на ПОХОЖИХ вопросах: заученную формулировку это не спасёт
+  const variant = (ix) => { const nb = neighbors(A.ctx, ix, 4, 0.25).filter((n) => !idset.has(n.ix)); return nb.length ? { ix: nb[Math.floor(Math.random() * Math.min(2, nb.length))].ix, rep: 0, similarTo: ix } : { ix, rep: 0 }; };
+  const seen = new Set(), test = shuffle([...weak, ...known]).map(variant).filter((q) => !seen.has(q.ix) && seen.add(q.ix)).slice(0, 14);
+  Object.assign(R, { mode: 'cardtest', kind: 'mc', title: 'Проверка понимания', queue: test, cur: 0, rows: [], feedback: true, adaptive: false, shuffle: A.settings.shuffle, mainLen: test.length });
+  toast(`Проверим понимание на похожих вопросах (${test.length})`, 3200); showQ();
 }
 function next() { R.cur++; if (R.cur >= R.queue.length) return finish(); showQ(); }
 
@@ -431,12 +547,15 @@ function reviewRows(rows) {
 function finish(timeout = false) {
   clearInterval(R.timer); clearTimeout(R.qTimer); R.deadline = 0;
   if (R.mode === 'exam') return finishExam(timeout);
+  if (R.mode === 'diag100') return finishDiag100();
   const rows = R.rows, ok = rows.filter((r) => r.ok).length, wrong = rows.filter((r) => !r.ok);
   const seenW = new Set(), uniqWrong = wrong.filter((r) => !seenW.has(r.ix) && seenW.add(r.ix));
   const acc = rows.length ? ok / rows.length : 0, now = Date.now();
   let extra = '';
   if (R.mode === 'blitz') { const b = R.blitz, avg = b.times.length ? b.times.reduce((x, y) => x + y, 0) / b.times.length / 1000 : 0; A.settings.xp = (A.settings.xp || 0) + b.xp; store.saveSettings(A.settings); extra = `<div class="card"><div class="row sp"><div><div class="big">${b.xp}</div><span class="muted small">опыта (XP)</span></div><div><div class="big" style="font-size:32px">×${b.best}</div><span class="muted small">лучшее комбо</span></div><div><div class="big" style="font-size:32px">${avg.toFixed(1)} с</div><span class="muted small">среднее время</span></div></div><p class="muted small mt">Уровень ${Math.floor(Math.sqrt(A.settings.xp / 100)) + 1}</p></div>`; }
   if (acc >= 0.9 && rows.length >= 10) setTimeout(confetti, 350);
+  if (R.mode !== 'blitz' && rows.length >= 10) grantXP(20);
+  checkQuests();
   const sim = examReadiness(A.ctx, computeProbs(A.ctx, A.st, now, A.nn));
   const tcount = {}; uniqWrong.forEach((r) => A.ctx.units[r.ix].tp.forEach((t) => { tcount[t] = (tcount[t] || 0) + 1; }));
   const tops = Object.entries(tcount).sort((a, b) => b[1] - a[1]).slice(0, 3);
@@ -445,6 +564,38 @@ function finish(timeout = false) {
     ${extra}
     <div class="row mt"><button class="btn grow" data-act="again">Ещё</button><button class="btn ghost grow" data-act="quit">Домой</button></div>
     ${uniqWrong.length ? `<h2>Разбор ошибок (${uniqWrong.length})</h2>${reviewRows(uniqWrong)}` : '<div class="card mt"><b>Без ошибок — отлично!</b></div>'}`, 100);
+}
+
+async function finishDiag100() {
+  const rows = R.rows, ok = rows.filter((r) => r.ok).length, acc = rows.length ? ok / rows.length : 0, ctx = A.ctx;
+  const dg = dgState(), before = { sim: R.simBefore, nn: R.nnBefore, n: R.nBefore }, fresh = R.queue.length;
+  rows.forEach((r) => { const id = ctx.units[r.ix].id; if (!dg.used.includes(id)) dg.used.push(id); });
+  const usedNow = dg.used.length; let cycleMsg = '';
+  if (ctx.N - dg.used.length < 100) { dg.used = []; dg.cycle++; cycleMsg = 'Вы прошли почти всю базу: следующий раунд начнётся заново, с самых давних вопросов.'; }
+  dg.rounds++; dg.hist.push({ ts: Date.now(), acc, n: rows.length }); dg.hist = dg.hist.slice(-20);
+  grantXP(100); checkQuests(); store.flush(A.log); saveSettings();
+  const byT = {}; rows.forEach((r) => { const t = ctx.units[r.ix].tp[0], x = byT[t] || (byT[t] = { n: 0, ok: 0 }); x.n++; x.ok += r.ok ? 1 : 0; });
+  const weak = Object.entries(byT).filter(([, x]) => x.n >= 3).map(([t, x]) => [t, x.ok / x.n, x.n]).sort((a, b) => a[1] - b[1]).slice(0, 5);
+  const wrong = []; const seenW = new Set(); rows.filter((r) => !r.ok).forEach((r) => { if (!seenW.has(r.ix)) { seenW.add(r.ix); wrong.push(r); } });
+  const hist = dg.hist.slice(0, -1), prev = hist.length ? hist[hist.length - 1].acc : null;
+  const head = `<h1>Диагностика · 100</h1><div class="card"><div class="row" style="gap:16px">${ring(acc, acc >= 0.9 ? 'var(--lime)' : acc >= 0.7 ? 'var(--orange)' : 'var(--rasp)')}<div class="grow"><b>${ok} из ${rows.length} верно</b><p class="muted small">Раунд ${dg.rounds}${prev != null ? ` · прошлый раунд: ${pct(prev)}%` : ''}. Использовано ${usedNow} из ${ctx.N} вопросов${cycleMsg ? '. ' + cycleMsg : ': в следующем раунде они не повторятся.'}</p></div></div></div>`;
+  shell(head + '<div class="card"><b>Переобучаю модель…</b><p class="muted small">Пересчитываю оценку каждого вопроса и обучаю нейросеть на всех ваших ответах.</p></div>', 100);
+  const mode = R; let r = null;
+  A.training = true;
+  try { r = await trainNN(ctx, A.log, { yieldFn: () => new Promise((res) => setTimeout(res, 0)) }); } catch (e) { r = null; } finally { A.training = false; }
+  if (r) { r.meta.logLen = A.log.length; A.nn = r; store.saveNN(A.settings.cat, { model: r.model.toJSON(), meta: r.meta }); }
+  invalidate();
+  if (R !== mode) return;
+  const simAfter = examReadiness(ctx, probs()), m0 = before.nn, m1 = A.nn?.meta, w0 = nnWeight(m0), w1 = nnWeight(m1);
+  const dPass = simAfter.pass - (before.sim?.pass ?? simAfter.pass);
+  const nnLine = !m1 ? 'Для нейросети пока мало данных (нужно хотя бы 40 ответов).' : m1.auc == null ? 'Нейросеть обучена, но качество пока не проверить.' :
+    `Качество нейросети на отложенных ответах (AUC): ${m0?.auc != null ? m0.auc.toFixed(2) + ' → ' : ''}<b>${m1.auc.toFixed(2)}</b>. Вес в подборе вопросов: ${m0 ? pct(w0) + '% → ' : ''}${pct(w1)}%. ${m1.auc < 0.55 ? 'Пока не лучше угадывания, поэтому вес маленький: данных ещё мало.' : 'Модель уже находит закономерности.'}`;
+  if (acc >= 0.9) setTimeout(confetti, 300);
+  shell(head + `<div class="card"><b>Модель обновлена</b><p class="mt">Шанс сдать: ${before.sim ? pct(before.sim.pass) + '% → ' : ''}<b>${pct(simAfter.pass)}%</b>${before.sim ? ` <span class="${dPass >= 0 ? 'pass' : 'fail'} small">(${dPass >= 0 ? '+' : ''}${(dPass * 100).toFixed(1)} п.п.)</span>` : ''}</p><p class="small muted">${nnLine}</p>
+    <p class="small muted">Если оценка изменилась в меньшую сторону, это нормально: диагностика честно показала, где знаний меньше, чем казалось по тренировкам.</p></div>
+    ${weak.length ? `<h2>Где слабее всего</h2><div class="card list" style="padding:6px 14px">${weak.map(([t, a, n]) => `<div class="li"><div class="t">${esc(ctx.topics[t])}<small>${Math.round(a * n)} из ${n} верно</small><div class="bar rasp" style="margin-top:6px"><i style="width:${Math.max(4, 100 * a)}%"></i></div></div></div>`).join('')}</div>` : ''}
+    <div class="row mt"><button class="btn grow" data-act="start" data-mode="diag100">Ещё раунд</button><button class="btn ghost grow" data-act="quit">Домой</button></div>
+    ${wrong.length ? `<h2>Разбор ошибок (${wrong.length})</h2>${reviewRows(wrong)}` : '<div class="card mt"><b>Без ошибок — отлично!</b></div>'}`, 100);
 }
 function finishExam(timeout) {
   const main = R.rows.filter((r) => r.phase === 'main');
@@ -461,7 +612,8 @@ function finishExam(timeout) {
   const passed = errs === 0 || (errs <= 2 && !timeout && extraWrong === 0 && R.phase === 'extra');
   const wrong = [...main.filter((r) => !r.ok), ...extraRows.filter((r) => !r.ok)];
   const missing = [...Array(R.mainLen).keys()].filter((i) => !main[i]).map((i) => ({ ix: A.ctx.tickets[R.ticket][i] }));
-  if (passed) setTimeout(confetti, 400);
+  if (passed) { setTimeout(confetti, 400); grantXP(60); }
+  checkQuests();
   const why = passed ? (errs ? 'Дополнительные вопросы решены без ошибок.' : 'Все 20 вопросов верно.') : timeout ? 'Время вышло.' : errs > 2 ? `Допущено ошибок: ${errs} (максимум 2).` : 'Ошибка в дополнительных вопросах.';
   shell(`<h1>Экзамен</h1><div class="card"><div class="big ${passed ? 'pass' : 'fail'}">${passed ? 'Сдал' : 'Не сдал'}</div><p class="mt">${why}</p></div>
     <div class="row mt"><button class="btn grow" data-act="exam">Новый экзамен</button><button class="btn ghost grow" data-act="quit">Домой</button></div>
@@ -473,7 +625,8 @@ const ACT = {
   exam: (d) => start('exam', { t: d.t ? +d.t : null }),
   accent: (d) => { A.settings.accent = d.c || null; store.saveSettings(A.settings); applyStyle(); route(); },
   flip: flipCard,
-  cknow: (d) => cardMark(d.v === '1'),
+  cknow: (d) => cardMark(+d.v),
+  why: cardWhy,
   cz: (d, el) => el.classList.toggle('on'),
   czall: (d, el) => { el.closest('.card, .back, .fc')?.querySelectorAll('.cz').forEach((c) => c.classList.add('on')); },
   go: (d) => { location.hash = '#/' + d.to; },
