@@ -45,7 +45,7 @@ function applyStyle() {
   root.style.setProperty('--vol', ((st.vol ?? 70) / 70).toFixed(2));
   root.style.setProperty('--surface', THEME_SURF[st.theme] || THEME_SURF.dark);
   root.style.setProperty('--op', (1 - (st.glass ?? THEME_GLASS[st.theme] ?? 40) / 100).toFixed(2));
-  Object.assign(root.dataset, { btngrad: st.btngrad === false ? 'off' : 'on', blobs: st.blobs ? 'on' : 'off', pattern: st.pattern ? 'on' : 'off', radius: st.radius, fs: st.fs, anim: st.anim ? 'on' : 'off' });
+  Object.assign(root.dataset, { btngrad: st.btngrad === false ? 'off' : 'on', ico: st.ico || 'color', pattern: st.pattern ? 'on' : 'off', radius: st.radius, fs: st.fs, anim: st.anim ? 'on' : 'off' });
   document.querySelector('meta[name=theme-color]').content = { dark: '#0a0c10', light: '#f2f4f7', classic: '#1b1f27' }[st.theme];
 }
 const theme = applyStyle;
@@ -115,27 +115,31 @@ const TABS = [['home', 'Главная', 'home'], ['tickets', 'Билеты', 't
 let tabCur = null;
 function renderTabs(cur) {
   const nav = $('#tabs');
-  if (!nav.querySelector('.ind')) nav.innerHTML = TABS.map(([k, l, ic]) => `<a href="#/${k}" data-tab="${k}">${ICON[ic]}<span>${l}</span><i class="dot" hidden></i></a>`).join('') + '<b class="ind jump"></b>';
+  if (!nav.querySelector('.ind')) nav.innerHTML = TABS.map(([k, l, ic]) => `<a href="#/${k}" data-tab="${k}">${ICON[ic]}<span>${l}</span><i class="dot" hidden></i></a>`).join('') + '<b class="ind"></b>';
   const e = A.st ? unresolvedErrors(A.ctx, A.st, Date.now(), 60).length : 0;
   const dot = nav.querySelector('[data-tab=errors] .dot'); dot.hidden = !e; dot.textContent = e > 99 ? '99+' : e;
   nav.querySelectorAll('a').forEach((a) => a.classList.toggle('on', a.dataset.tab === cur));
   moveInd(cur);
 }
-/** Полоска «перетекает» к новому разделу: сначала растягивается до него, затем сжимается. */
+/** Полоска «перетекает» к новому разделу: растягивается до него и сжимается. Только transform — без дёрганья, не выходит за панель. */
+let indAnim = null;
 function moveInd(cur) {
   const nav = $('#tabs'), ind = nav.querySelector('.ind'), a = nav.querySelector(`[data-tab=${cur}]`);
   if (!a || !a.offsetWidth) return;
-  const w = 22, left = a.offsetLeft + a.offsetWidth / 2 - w / 2;
-  if (tabCur === null || tabCur === cur || A.settings.anim === false) {
-    ind.classList.add('jump'); ind.style.left = left + 'px'; ind.style.width = w + 'px'; void ind.offsetWidth; ind.classList.remove('jump');
-  } else {
-    const from = parseFloat(ind.style.left) || left, lo = Math.min(from, left), hi = Math.max(from, left) + w;
-    ind.style.left = lo + 'px'; ind.style.width = (hi - lo) + 'px';
-    clearTimeout(moveInd._t); moveInd._t = setTimeout(() => { ind.style.left = left + 'px'; ind.style.width = w + 'px'; }, 150);
-  }
-  tabCur = cur;
+  const W = 22, x1 = Math.round(a.offsetLeft + a.offsetWidth / 2 - W / 2);
+  const tf = (x, k) => `translate3d(${x}px,0,0) scaleX(${k})`;
+  let x0 = x1, k0 = 1;
+  if (indAnim) { const r = ind.getBoundingClientRect(), n = nav.getBoundingClientRect(); x0 = r.left - n.left - nav.clientLeft; k0 = r.width / W; indAnim.cancel(); indAnim = null; }
+  else if (ind.dataset.x) x0 = +ind.dataset.x;
+  const animate = ind.dataset.x !== undefined && tabCur !== cur && A.settings.anim !== false && (x0 !== x1 || k0 !== 1);
+  ind.dataset.x = x1; ind.style.transform = tf(x1, 1); tabCur = cur;
+  if (!animate) return;
+  const lo = Math.min(x0, x1), hi = Math.max(x0 + W * k0, x1 + W), mid = tf(lo, (hi - lo) / W);
+  indAnim = ind.animate([{ transform: tf(x0, k0) }, { transform: mid, offset: 0.45, easing: 'cubic-bezier(.4,0,.2,1)' }, { transform: tf(x1, 1) }], { duration: 420, easing: 'cubic-bezier(.3,.7,.3,1)' });
+  indAnim.onfinish = indAnim.oncancel = () => { indAnim = null; };
 }
-window.addEventListener('resize', () => { if (tabCur) { const c = tabCur; tabCur = null; moveInd(c); } });
+window.addEventListener('resize', () => { if (tabCur) { const c = tabCur; if (indAnim) { indAnim.cancel(); indAnim = null; } delete $('#tabs .ind').dataset.x; tabCur = null; moveInd(c); } });
+document.fonts?.ready.then(() => { if (tabCur) { const c = tabCur; delete $('#tabs .ind').dataset.x; tabCur = null; moveInd(c); } });
 function route() {
   if (!A.ctx) return;
   const name = (location.hash.replace('#/', '') || 'home').split('?')[0];
@@ -250,7 +254,7 @@ const VIEWS = {
       <label class="f">Объём иконок</label><div class="rng"><input type="range" min="0" max="100" value="${s.vol ?? 70}" data-range="vol"><output>${s.vol ?? 70}%</output></div>
       <label class="f">Прозрачность блоков (размытие остаётся)</label><div class="rng"><input type="range" min="0" max="85" value="${s.glass ?? { dark: 40, light: 28, classic: 22 }[s.theme]}" data-range="glass"><output>${s.glass ?? { dark: 40, light: 28, classic: 22 }[s.theme]}%</output></div>
       <label class="f">Градиент на кнопках</label>${seg('btngrad', [[true, 'Вкл'], [false, 'Выкл']])}
-      <label class="f">Градиентный фон</label>${seg('blobs', [[true, 'Вкл'], [false, 'Выкл']])}
+      <label class="f">Цвет иконок</label>${seg('ico', [['color', 'Цветные'], ['accent', 'Акцент'], ['dark', 'Тёмные']])}
       <label class="f">Значки на фоне</label>${seg('pattern', [[true, 'Вкл'], [false, 'Выкл']])}
       <label class="f">Скругления</label>${seg('radius', [['s', 'Мелкие'], ['m', 'Средние'], ['l', 'Крупные']])}
       <label class="f">Размер текста</label>${seg('fs', [['s', 'Меньше'], ['m', 'Обычный'], ['l', 'Больше']])}
