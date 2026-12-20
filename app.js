@@ -1,4 +1,4 @@
-import { diagnostic100, prepare, replay, applyAttempt, buildSession, computeProbs, examReadiness, progress, analyze, diagnose, neighbors,
+import { readinessRange, diagnostic100, prepare, replay, applyAttempt, buildSession, computeProbs, examReadiness, progress, analyze, diagnose, neighbors,
   examExtra, requeue, trainNN, unresolvedErrors, nnWeight, frequentErrors } from './engine.js';
 import { MLP } from './nn.js';
 import { shuffle, pct, DAY, tokens, median } from './util.js';
@@ -257,10 +257,11 @@ const errSeg = (cur) => `<div class="seg" style="margin:10px 0 14px"><button dat
 const tile = (cls, ic, title, sub, act, data = '') => `<button class="tile" data-act="${act}" ${data}><div class="ico ${cls}">${ICON[ic]}</div><div><b>${title}</b><span>${sub}</span></div></button>`;
 
 // ───────── экраны ─────────
+const rng = (r) => r ? `вероятно ${pct(r.lo)}–${pct(r.hi)}% · ` : '';
 const VIEWS = {
   home() {
     const { ctx, st } = A, now = Date.now(), pg = progress(ctx, st, now), pc = probs();
-    const sim = examReadiness(ctx, pc), first = st.glob.n < 20;
+    const sim = examReadiness(ctx, pc), first = st.glob.n < 20, rg = first ? null : readinessRange(ctx, st, pc, now);
     const cov = st.seen / ctx.N, conf = cov < 0.2 ? 'оценка пока грубая' : cov < 0.6 ? 'оценка средней точности' : 'оценка надёжная';
     const rc = remCfg(), dueN = pg.due, ban = rc.on && remTime() && dueN > 0 && today() < MIN_DAY() ? `<div class="card mt rem"><div class="row sp"><div><b>Пора повторить</b><p class="muted small">К повтору ${dueN} ${plu(dueN, 'вопрос', 'вопроса', 'вопросов')}: ещё не засчитано сегодняшнее занятие.</p></div><button class="btn small" data-act="start" data-mode="review">Начать</button></div></div>` : '';
     const td = today(), goal = A.settings.goal, alive = skAlive(), lvl = LV(A.settings.xp || 0), qs = quests(), qd = A.settings.qd, qdone = qs.filter((q) => qd && qd.d === dayIdx(Date.now()) && qd.c.includes(q.id)).length;
@@ -268,7 +269,7 @@ const VIEWS = {
       <div class="row" style="gap:6px"><button class="chip" data-act="go" data-to="path" title="Уровень, задания и награды">Ур. ${lvl}</button><button class="chip" data-act="go" data-to="path" title="Серия дней">${flameSvg(alive > 0, 18)}${alive ? alive + ' дн.' : 'серия 0'}</button></div></div>
     ${ban}
     <div class="card mt ${!first && sim.pass > 0.75 ? 'glow' : ''}"><div class="row" style="gap:16px">${ring(first ? 0 : sim.pass, sim.pass > 0.75 ? 'var(--lime)' : sim.pass > 0.4 ? 'var(--orange)' : 'var(--rasp)')}
-      <div class="grow"><b>Шанс сдать теорию</b><p class="muted small">${first ? 'Ответьте на 20 вопросов — алгоритм оценит ваш уровень.' : `В среднем ${sim.errors.toFixed(1)} ош. на билет · изучено ${pct(cov)}% базы · ${conf}`}</p></div></div>
+      <div class="grow"><b>Шанс сдать теорию</b><p class="muted small">${first ? 'Ответьте на 20 вопросов — алгоритм оценит ваш уровень.' : `${rng(rg)}В среднем ${sim.errors.toFixed(1)} ош. на билет · изучено ${pct(cov)}% базы · ${conf}`}</p></div></div>
       <button class="btn block mt" data-act="start" data-mode="${first ? 'diag' : 'smart'}">${first ? 'Пройти диагностику' : 'Умная тренировка'}</button></div>
     <div class="card ${td >= goal ? 'glow' : ''}"><div class="row sp"><b>Сегодня</b><span class="small ${td >= goal ? 'pass' : 'muted'}">${td >= goal ? 'норма выполнена · ' : ''}${td} / ${goal} ответов</span></div><div class="bar mt"><i style="width:${Math.min(100, 100 * td / goal)}%"></i></div>
       <div class="row mt" style="flex-wrap:wrap"><span class="chip">к повтору: ${pg.due}</span><span class="chip">ошибок: ${pg.errors}</span><span class="chip">выучено: ${pg.mastered}</span><span class="chip" title="3 верных подряд — вопрос откладывается">отложено: ${pg.deferred}</span><span class="chip">новых: ${ctx.N - st.seen}</span><button class="chip" data-act="go" data-to="path">задания: ${qdone}/${qs.length}</button></div></div>

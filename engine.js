@@ -106,6 +106,7 @@ function staticFeatures(ctx, u, ix) {
 
 // ───────────────────────── память (упрощённый FSRS) ─────────────────────────
 export const retr = (S, dtDays) => Math.pow(0.9, Math.max(0, dtDays) / S);
+const PRIOR_K = 10;
 const SLIP = 0.08, LEARN = 0.3; // вероятность «ошибиться, зная» и «научиться после разбора»
 
 export function newState(ctx) {
@@ -113,7 +114,7 @@ export function newState(ctx) {
   return {
     n: new Int32Array(n), ok: new Int32Array(n), lastWrong: new Uint8Array(n), S: new Float32Array(n), L: new Float32Array(n),
     D: new Float32Array(n).fill(5), last: new Float64Array(n), lapses: new Int32Array(n), streak: new Int32Array(n),
-    gs: new Map(), glob: { n: 0, ok: 0, ema: 0.65 }, attempts: [], seen: 0, lastTs: 0,
+    gs: new Map(), gs0: new Map(), glob0: { n: 0, ok: 0 }, glob: { n: 0, ok: 0, ema: 0.65 }, attempts: [], seen: 0, lastTs: 0, cal: { u: [], s: [] }, _cal: null,
   };
 }
 
@@ -157,9 +158,16 @@ export function applyAttempt(ctx, st, a, wantSample = false) {
   let L;
   if (st.n[ix] === 0) L = clamp((priorCorrect(ctx, st, ix) - g) / (1 - g), 0.05, 0.9);
   else L = st.L[ix] * retr(st.S[ix], (t - st.last[ix]) / DAY);
+  const Lpre = L;
   L = ok ? (L * (1 - SLIP)) / (L * (1 - SLIP) + (1 - L) * g) : (L * SLIP) / (L * SLIP + (1 - L) * (1 - g));
+  // прогноз, который модель дала бы ПЕРЕД этим ответом: по нему потом калибруем модель под конкретного человека
+  { const pPred = st.n[ix] === 0 ? priorCorrect(ctx, st, ix) : g + (1 - g) * Lpre * (1 - SLIP), arr = st.n[ix] === 0 ? st.cal.u : st.cal.s;
+    arr.push([logit(clamp(pPred, 0.02, 0.98)), ok]); if (arr.length > 2500) arr.shift(); st._cal = null; }
   st.L[ix] = L + (1 - L) * LEARN;
   if (st.n[ix] === 0) {
+    // первый ответ на вопрос — несмещённая выборка из «ещё не виденных»: по ней оцениваем, как вы ответите на остальные новые
+    for (const k of ctx.lkeys[ix]) { let g0 = st.gs0.get(k); if (!g0) { g0 = [0, 0]; st.gs0.set(k, g0); } g0[0] += ok; g0[1]++; }
+    st.glob0.n++; st.glob0.ok += ok;
     st.S[ix] = ok ? 1.5 : 0.3; st.D[ix] = ok ? 4.5 : 6; st.seen++;
   } else {
     const dt = (t - st.last[ix]) / DAY, R = retr(st.S[ix], dt);
@@ -195,11 +203,11 @@ export function replay(ctx, log, wantSamples = false) {
 
 // ───────────────────────── вероятности ─────────────────────────
 function priorCorrect(ctx, st, ix) {
-  const base = (st.glob.ok + 0.65 * 5) / (st.glob.n + 5), lb = logit(base);
+  const base = (st.glob0.ok + 0.6 * 5) / (st.glob0.n + 5), lb = logit(base);
   let z = lb;
   for (const [k, w] of ctx.keys[ix]) {
-    const g = st.gs.get(k) || [0, 0];
-    z += w * (logit((g[0] + base * 6) / (g[1] + 6)) - lb);
+    const g = st.gs0.get(k) || [0, 0];
+    z += w * (logit((g[0] + base * PRIOR_K) / (g[1] + PRIOR_K)) - lb);
   }
   return sigm(z);
 }
@@ -209,15 +217,34 @@ export function nnWeight(meta) {
   return clamp((meta.auc - 0.52) * 2.2, 0, 0.55) * Math.min(1, meta.n / 300);
 }
 
+/** Платтовская калибровка: p' = σ(a·logit p + b), подгоняется Ньютоном на ваших же прошлых прогнозах.
+ *  Ридж-штраф тянет к тождеству (a=1, b=0), пока данных мало. */
+function plattFit(samples, lam = 10) {
+  let a = 1, b = 0; const n = samples.length;
+  if (n < 25) return { a, b, n };
+  for (let it = 0; it < 12; it++) {
+    let ga = lam * (a - 1), gb = lam * b, haa = lam, hab = 0, hbb = lam;
+    for (const [x, y] of samples) { const p = sigm(a * x + b), w = p * (1 - p), e = p - y; ga += e * x; gb += e; haa += w * x * x; hab += w * x; hbb += w; }
+    const det = haa * hbb - hab * hab || 1e-9, da = (ga * hbb - gb * hab) / det, db = (haa * gb - hab * ga) / det;
+    a -= da; b -= db; if (Math.abs(da) + Math.abs(db) < 1e-5) break;
+  }
+  return { a: clamp(a, 0.3, 2.5), b: clamp(b, -2, 2), n };
+}
+export function calibrator(st) {
+  if (!st._cal) st._cal = { u: plattFit(st.cal.u), s: plattFit(st.cal.s) };
+  return st._cal;
+}
+
 /** Вероятность правильного ответа для каждого вопроса «сейчас». */
 export function computeProbs(ctx, st, now, nn = null) {
   const pc = new Float32Array(ctx.N);
-  const lam = nn ? nnWeight(nn.meta) : 0;
+  const lam = nn ? nnWeight(nn.meta) : 0, cal = calibrator(st);
   for (let ix = 0; ix < ctx.N; ix++) {
     const n = st.n[ix], g = 1 / ctx.units[ix].a.length;
     let p;
     if (n > 0) p = g + (1 - g) * st.L[ix] * retr(st.S[ix], (now - st.last[ix]) / DAY) * (1 - SLIP);
     else p = priorCorrect(ctx, st, ix);
+    { const c = n > 0 ? cal.s : cal.u; p = sigm(c.a * logit(clamp(p, 0.02, 0.98)) + c.b); }
     if (lam > 0) p = (1 - lam) * p + lam * (1 - nn.model.predict(makeX(ctx, st, ix, now, 0)));
     pc[ix] = clamp(p, 0.03, 0.99);
   }
@@ -521,6 +548,26 @@ export function examReadiness(ctx, pc) {
     pass += all + one + two; errors += er.reduce((a, b) => a + b, 0);
   });
   return { pass: pass / T.length, errors: errors / T.length };
+}
+
+/** Диапазон шанса сдать (≈80%-й интервал). Учитывает неопределённость трёх уровней: ваш общий уровень,
+ *  уровень в каждой теме и «трудность» каждого конкретного вопроса. Чем больше ответов, тем уже диапазон. */
+const UNC = 1.5, MODEL_ERR = 0.03; // MODEL_ERR — систематическая ошибка модели, измеренная стендом (≈3 п.п.)
+export function readinessRange(ctx, st, pc, now, K = 48, rnd = mulberry32(12345)) {
+  const gauss = () => Math.sqrt(-2 * Math.log(rnd() + 1e-12)) * Math.cos(2 * Math.PI * rnd());
+  const nEff = st.cal.u.length + st.cal.s.length, sdG = UNC / Math.sqrt(0.2 * (nEff + 8));
+  const tn = Array.from({ length: ctx.nT }, (_, t) => { const g = st.gs0.get('t:' + t); return g ? g[1] : 0; });
+  const lg = Float32Array.from(pc, (p) => logit(clamp(p, 0.02, 0.98))), buf = new Float32Array(ctx.N), res = [];
+  for (let k = 0; k < K; k++) {
+    const dg = gauss() * sdG, dt = tn.map((n) => gauss() * UNC * 0.8 / Math.sqrt(n + 2));
+    for (let ix = 0; ix < ctx.N; ix++) {
+      const n = st.n[ix], sdI = UNC * (n === 0 ? 0.7 : 0.5 / Math.sqrt(n));
+      buf[ix] = clamp(sigm(lg[ix] + dg + dt[ctx.units[ix].tp[0]] + gauss() * sdI), 0.03, 0.99);
+    }
+    res.push(examReadiness(ctx, buf).pass);
+  }
+  res.sort((a, b) => a - b);
+  return { lo: Math.max(0, res[Math.floor(K * 0.1)] - MODEL_ERR), hi: Math.min(1, res[Math.ceil(K * 0.9) - 1] + MODEL_ERR), mid: examReadiness(ctx, pc).pass };
 }
 
 // ───────────────────────── прогресс ─────────────────────────
