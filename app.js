@@ -1,7 +1,7 @@
 import { diagnostic100, prepare, replay, applyAttempt, buildSession, computeProbs, examReadiness, progress, analyze, diagnose, neighbors,
   examExtra, requeue, trainNN, unresolvedErrors, nnWeight, frequentErrors } from './engine.js';
 import { MLP } from './nn.js';
-import { shuffle, pct, DAY, tokens } from './util.js';
+import { shuffle, pct, DAY, tokens, median } from './util.js';
 import { store } from './store.js';
 import * as AI from './ai.js';
 
@@ -44,11 +44,14 @@ function applyStyle() {
   const st = A.settings, root = document.documentElement, acc = st.accent || DEF_ACC[st.theme] || DEF_ACC.dark;
   root.dataset.theme = st.theme;
   root.style.setProperty('--accent', acc); root.style.setProperty('--accent2', shade(acc, -0.28)); root.style.setProperty('--accent-hi', shade(acc, 0.22));
+  { const [r, g, b] = [1, 3, 5].map((i) => parseInt(acc.slice(i, i + 2), 16) / 255), mx = Math.max(r, g, b), mn = Math.min(r, g, b), d = mx - mn;
+    let h = d === 0 ? 0 : mx === r ? ((g - b) / d + 6) % 6 : mx === g ? (b - r) / d + 2 : (r - g) / d + 4; h *= 60;
+    root.dataset.clash = d > 0.12 && h >= 70 && h <= 175 ? '1' : '0'; }
   root.style.setProperty('--btnt', lum(acc) > 0.38 ? '#0b0e12' : '#fff');
   root.style.setProperty('--vol', ((st.vol ?? 70) / 70).toFixed(2));
   root.style.setProperty('--surface', THEME_SURF[st.theme] || THEME_SURF.dark);
   root.style.setProperty('--op', (1 - (st.glass ?? THEME_GLASS[st.theme] ?? 40) / 100).toFixed(2));
-  Object.assign(root.dataset, { btngrad: st.btngrad === false ? 'off' : 'on', ico: st.ico || 'color', pattern: st.pattern ? 'on' : 'off', radius: st.radius, fs: st.fs, anim: st.anim ? 'on' : 'off' });
+  Object.assign(root.dataset, { btngrad: st.btngrad === false ? 'off' : 'on', ico: st.ico || 'color', font: st.font || 'norms', pattern: st.pattern ? 'on' : 'off', radius: st.radius, fs: st.fs, anim: st.anim ? 'on' : 'off' });
   document.querySelector('meta[name=theme-color]').content = { dark: '#0a0c10', light: '#f2f4f7', classic: '#1b1f27' }[st.theme];
 }
 const theme = applyStyle;
@@ -142,6 +145,35 @@ function checkQuests() {
 
 function dgState() { const c = A.settings.cat, all = A.settings.dg || (A.settings.dg = {}); return all[c] || (all[c] = { used: [], rounds: 0, cycle: 0, hist: [] }); }
 
+
+// ───────── напоминания ─────────
+const remCfg = () => A.settings.rem || (A.settings.rem = { on: false, time: '19:00', last: '' });
+const localKey = () => { const d = new Date(); return `${d.getFullYear()}-${d.getMonth() + 1}-${d.getDate()}`; };
+const plu = (n, a, b, c) => { const m = n % 100, k = n % 10; return m > 10 && m < 15 ? c : k === 1 ? a : k > 1 && k < 5 ? b : c; };
+function remTime() { const c = remCfg(), [h, m] = c.time.split(':').map(Number), n = new Date(); return n.getHours() * 60 + n.getMinutes() >= h * 60 + m; }
+async function notify(title, body) {
+  try {
+    const reg = 'serviceWorker' in navigator ? await navigator.serviceWorker.getRegistration() : null;
+    if (reg) { await reg.showNotification(title, { body, icon: 'icon-192.png', badge: 'icon-192.png', tag: 'pdd-rem' }); return true; }
+    new Notification(title, { body, icon: 'icon-192.png' }); return true;
+  } catch { return false; }
+}
+function remTick() {
+  const c = remCfg(); if (!c.on || !A.ctx || !A.st) return;
+  const due = progress(A.ctx, A.st, Date.now()).due;
+  try { if (due) navigator.setAppBadge?.(due); else navigator.clearAppBadge?.(); } catch {}
+  if (!remTime() || c.last === localKey() || due < 1 || today() >= MIN_DAY()) return;
+  if ('Notification' in window && Notification.permission === 'granted')
+    notify('Пора повторить ПДД', `К повтору ${due} ${plu(due, 'вопрос', 'вопроса', 'вопросов')}: это займёт пару минут.`).then((ok) => { if (ok) { c.last = localKey(); saveSettings(); } });
+}
+function remIcs() {
+  const c = remCfg(), [h, m] = c.time.split(':'), d = new Date(), p = (n) => String(n).padStart(2, '0'), url = location.href.split('#')[0];
+  const ics = ['BEGIN:VCALENDAR', 'VERSION:2.0', 'PRODID:-//PDD trainer//RU', 'BEGIN:VEVENT', `UID:pdd-reminder-${Date.now()}@pdd-trainer`, `DTSTAMP:${new Date().toISOString().replace(/[-:]|\.\d{3}/g, '')}`,
+    `DTSTART:${d.getFullYear()}${p(d.getMonth() + 1)}${p(d.getDate())}T${p(h)}${p(m)}00`, 'DURATION:PT15M', 'RRULE:FREQ=DAILY', 'SUMMARY:Повторить вопросы ПДД', `DESCRIPTION:Откройте тренажёр: ${url}`, `URL:${url}`,
+    'BEGIN:VALARM', 'ACTION:DISPLAY', 'DESCRIPTION:Повторить вопросы ПДД', 'TRIGGER:PT0M', 'END:VALARM', 'END:VEVENT', 'END:VCALENDAR'].join('\r\n');
+  const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([ics], { type: 'text/calendar' })); a.download = 'pdd-napominanie.ics'; a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 4000);
+}
+
 // ───────── данные ─────────
 const dataCache = {};
 async function loadCat(cat) {
@@ -211,8 +243,14 @@ document.fonts?.ready.then(() => { if (tabCur) { const c = tabCur; delete $('#ta
 function route() {
   if (!A.ctx) return;
   const name = (location.hash.replace('#/', '') || 'home').split('?')[0];
-  const v = VIEWS[name] || VIEWS.home, cur = VIEWS[name] ? (name === 'frequent' ? 'errors' : (name === 'topics' || name === 'path') ? 'home' : name) : 'home';
-  $('#app').innerHTML = v(); renderTabs(cur); window.scrollTo(0, 0); fx();
+  const v = VIEWS[name] || VIEWS.home, cur = VIEWS[name] ? (name === 'frequent' ? 'errors' : (name === 'topics' || name === 'path') ? 'home' : name === 'report' ? 'stats' : name) : 'home';
+  $('#app').innerHTML = v(); renderTabs(cur); window.scrollTo(0, 0); fx(); fontStatus();
+}
+/** Есть ли файлы TT Norms Pro: шрифт коммерческий, в архив я его не кладу — файлы добавляете вы. */
+function fontStatus() {
+  const el = $('#fontst'); if (!el || !document.fonts) return;
+  const no = () => { el.textContent = 'Файлы TT Norms Pro не найдены. Загрузите TTNormsPro-Regular.woff2, -Medium, -Bold и другие рядом с index.html. Пока используется системный шрифт.'; };
+  document.fonts.load('400 16px "TT Norms Pro"').then((r) => { if (r.length) el.textContent = 'TT Norms Pro загружен.'; else no(); }, no);
 }
 
 const errSeg = (cur) => `<div class="seg" style="margin:10px 0 14px"><button data-act="go" data-to="errors" class="${cur === 'errors' ? 'on' : ''}">Очередь</button><button data-act="go" data-to="frequent" class="${cur === 'frequent' ? 'on' : ''}">Частые → билет</button></div>`;
@@ -224,9 +262,11 @@ const VIEWS = {
     const { ctx, st } = A, now = Date.now(), pg = progress(ctx, st, now), pc = probs();
     const sim = examReadiness(ctx, pc), first = st.glob.n < 20;
     const cov = st.seen / ctx.N, conf = cov < 0.2 ? 'оценка пока грубая' : cov < 0.6 ? 'оценка средней точности' : 'оценка надёжная';
+    const rc = remCfg(), dueN = pg.due, ban = rc.on && remTime() && dueN > 0 && today() < MIN_DAY() ? `<div class="card mt rem"><div class="row sp"><div><b>Пора повторить</b><p class="muted small">К повтору ${dueN} ${plu(dueN, 'вопрос', 'вопроса', 'вопросов')}: ещё не засчитано сегодняшнее занятие.</p></div><button class="btn small" data-act="start" data-mode="review">Начать</button></div></div>` : '';
     const td = today(), goal = A.settings.goal, alive = skAlive(), lvl = LV(A.settings.xp || 0), qs = quests(), qd = A.settings.qd, qdone = qs.filter((q) => qd && qd.d === dayIdx(Date.now()) && qd.c.includes(q.id)).length;
     return `<div class="row sp"><div><h1>ПДД · тренажёр</h1><p class="muted small">Категории ${A.settings.cat === 'ab' ? 'A, B, M' : 'C, D'} · ${ctx.N} вопросов</p></div>
       <div class="row" style="gap:6px"><button class="chip" data-act="go" data-to="path" title="Уровень, задания и награды">Ур. ${lvl}</button><button class="chip" data-act="go" data-to="path" title="Серия дней">${flameSvg(alive > 0, 18)}${alive ? alive + ' дн.' : 'серия 0'}</button></div></div>
+    ${ban}
     <div class="card mt ${!first && sim.pass > 0.75 ? 'glow' : ''}"><div class="row" style="gap:16px">${ring(first ? 0 : sim.pass, sim.pass > 0.75 ? 'var(--lime)' : sim.pass > 0.4 ? 'var(--orange)' : 'var(--rasp)')}
       <div class="grow"><b>Шанс сдать теорию</b><p class="muted small">${first ? 'Ответьте на 20 вопросов — алгоритм оценит ваш уровень.' : `В среднем ${sim.errors.toFixed(1)} ош. на билет · изучено ${pct(cov)}% базы · ${conf}`}</p></div></div>
       <button class="btn block mt" data-act="start" data-mode="${first ? 'diag' : 'smart'}">${first ? 'Пройти диагностику' : 'Умная тренировка'}</button></div>
@@ -298,6 +338,45 @@ const VIEWS = {
       <p><b>Заморозка</b> закрывает пропущенный день, чтобы серия не сгорела. Даётся за каждые 7 дней серии и за каждый чётный уровень, хранится до ${MAX_FREEZE}.</p>
       <p><b>XP</b> начисляется за любую учёбу: 2 за ответ, 4 за верный, 8 за верный ответ на вопрос, где вы ошибались. Серия 7 / 14 / 21 дней даёт ×1.1 / ×1.2 / ×1.3. Большая диагностика — +100 XP.</p></div>`;
   },
+  report() {
+    const now = Date.now(), W = 7 * DAY, ctx = A.ctx, log = A.log, ixOf = new Map(ctx.units.map((u, i) => [u.id, i]));
+    const per = (a, b) => log.filter((x) => x.t > a && x.t <= b), cur = per(now - W, now), prev = per(now - 2 * W, now - W);
+    const stat = (l) => { const n = l.length, ok = l.reduce((a, x) => a + x.ok, 0), ms = median(l.filter((x) => x.ms > 0).map((x) => x.ms)); return { n, acc: n ? ok / n : null, days: new Set(l.map((x) => dayIdx(x.t))).size, ms: ms || null }; };
+    const c = stat(cur), p = stat(prev);
+    const arrow = (a, b, up, unit = '', f = (v) => Math.round(v)) => { if (a == null || b == null) return '<span class="muted small">—</span>'; const d = a - b; if (Math.abs(d) < (unit === '%' ? 0.5 : 0.05)) return '<span class="muted small">без изменений</span>'; const good = up ? d > 0 : d < 0; return `<span class="${good ? 'pass' : 'fail'} small">${d > 0 ? '▲' : '▼'} ${d > 0 ? '+' : '−'}${f(Math.abs(d))}${unit}</span>`; };
+    const row = (name, v, was, arr) => `<div class="li"><div class="t">${name}<small>${was}</small></div><div style="text-align:right"><b>${v}</b><br>${arr}</div></div>`;
+    // шанс сдать неделю назад и сейчас: обе оценки без нейросети, чтобы сравнение было честным
+    const before = log.filter((x) => x.t <= now - W); let pa = null, pn = null;
+    if (before.length >= 20) { pa = examReadiness(ctx, computeProbs(ctx, replay(ctx, before), now - W, null)).pass * 100; }
+    if (log.length >= 20) pn = examReadiness(ctx, computeProbs(ctx, A.st, now, null)).pass * 100;
+    // темы
+    const tp = (l) => { const m = {}; l.forEach((x) => { const i = ixOf.get(x.q); if (i === undefined) return; const t = ctx.units[i].tp[0], o = m[t] || (m[t] = { n: 0, ok: 0 }); o.n++; o.ok += x.ok; }); return m; };
+    const tc = tp(cur), tpv = tp(prev), better = [], worse = [], weak = [];
+    Object.keys(tc).forEach((t) => { const a = tc[t], b = tpv[t]; if (a.n < 4) return; const ac = a.ok / a.n; if (ac < 0.6) weak.push([t, ac, a.n]); if (b && b.n >= 3) { const d = ac - b.ok / b.n; if (d >= 0.15) better.push([t, d, a.n]); else if (d <= -0.15) worse.push([t, d, a.n]); } });
+    const list = (arr, cls, fmt) => arr.sort((a, b) => Math.abs(b[1]) - Math.abs(a[1])).slice(0, 4).map(([t, v, n]) => `<div class="li"><div class="t">${esc(ctx.topics[t])}<small>${n} ${plu(n, 'ответ', 'ответа', 'ответов')} за неделю</small></div><b class="${cls}">${fmt(v)}</b></div>`).join('');
+    const sec = (ms) => (ms / 1000).toFixed(1) + ' с';
+    let text = '';
+    if (!c.n) text = 'На этой неделе вы не занимались. Даже 10 вопросов в день возвращают серию и обновляют расписание повторов.';
+    else {
+      text = `За неделю вы ответили на ${c.n} ${plu(c.n, 'вопрос', 'вопроса', 'вопросов')}${p.n ? ` (неделей ранее — ${p.n})` : ''}, точность ${pct(c.acc)}%.`;
+      if (pa != null && pn != null) text += ` Шанс сдать ${pn - pa >= 1 ? 'вырос' : pn - pa <= -1 ? 'снизился' : 'почти не изменился'}: ${Math.round(pa)}% → ${Math.round(pn)}%.`;
+      if (better.length) text += ` Лучше всего подтянулась тема «${ctx.topics[better.sort((a, b) => b[1] - a[1])[0][0]]}».`;
+      if (worse.length) text += ` Просела тема «${ctx.topics[worse.sort((a, b) => a[1] - b[1])[0][0]]}»: загляните в неё.`;
+    }
+    return `<div class="row sp"><h1>Отчёт за неделю</h1><button class="btn small ghost" data-act="go" data-to="stats">Назад</button></div>
+    <p class="muted small">${new Date(now - W).toLocaleDateString('ru-RU', { day: 'numeric', month: 'long' })} — ${new Date(now).toLocaleDateString('ru-RU', { day: 'numeric', month: 'long' })}, сравнение с неделей до этого</p>
+    <div class="card"><p>${text}</p></div>
+    <div class="card list" style="padding:6px 14px">
+      ${row('Шанс сдать', pn == null ? '—' : Math.round(pn) + '%', pa == null ? 'неделю назад данных мало' : 'неделю назад: ' + Math.round(pa) + '%', arrow(pn, pa, true, ' п.п.'))}
+      ${row('Ответов', c.n, 'раньше: ' + p.n, arrow(c.n, p.n, true))}
+      ${row('Точность', c.acc == null ? '—' : pct(c.acc) + '%', p.acc == null ? 'раньше данных нет' : 'раньше: ' + pct(p.acc) + '%', arrow(c.acc == null ? null : c.acc * 100, p.acc == null ? null : p.acc * 100, true, '%'))}
+      ${row('Дней с занятиями', c.days + ' из 7', 'раньше: ' + p.days, arrow(c.days, p.days, true))}
+      ${row('Скорость ответа', c.ms ? sec(c.ms) : '—', p.ms ? 'раньше: ' + sec(p.ms) : 'раньше данных нет', arrow(c.ms, p.ms, false, ' с', (v) => (v / 1000).toFixed(1)))}</div>
+    ${better.length ? `<h2>Подтянулись</h2><div class="card list" style="padding:6px 14px">${list(better, 'pass', (v) => '+' + Math.round(v * 100) + ' п.п.')}</div>` : ''}
+    ${worse.length ? `<h2>Просели</h2><div class="card list" style="padding:6px 14px">${list(worse, 'fail', (v) => '−' + Math.round(-v * 100) + ' п.п.')}</div>` : ''}
+    ${weak.length ? `<h2>Слабые сейчас</h2><div class="card list" style="padding:6px 14px">${list(weak, 'fail', (v) => Math.round(v * 100) + '%')}</div>` : ''}
+    <p class="muted small mt">Скорость считается по медиане времени ответа. Шанс сдать здесь считается без нейросети и за обе недели одинаково, чтобы сравнение было честным.</p>`;
+  },
   stats() {
     const { ctx, st } = A, now = Date.now();
     const pg = progress(ctx, st, now), an = analyze(ctx, st, now), pc = probs(), sim = examReadiness(ctx, pc);
@@ -317,7 +396,7 @@ const VIEWS = {
     const ins = an.enough ? an.insights.map((x) => `<div class="card ins ${x.level}"><div class="m">${icon[x.level]}</div><div><b>${esc(x.title)}</b><span class="muted">${esc(x.text)}</span>${x.action ? `<div class="mt"><button class="btn small ghost" data-act="start" data-mode="${x.action.type === 'topic' ? 'topic' : 'errors'}" ${x.action.topic !== undefined ? `data-topic="${x.action.topic}"` : ''}>Потренировать</button></div>` : ''}</div></div>`).join('') || '<div class="card muted">Явных проблем не найдено — продолжайте.</div>' : '<div class="card muted">Нужно хотя бы 15 ответов, чтобы искать закономерности.</div>';
     const weakTbl = an.lift.weak?.length ? `<div class="card list" style="padding:6px 14px">${an.lift.weak.slice(0, 8).map((r) => `<div class="li"><div class="t">${esc(r.label)}<small>${r.e} ошибок из ${r.n} · в ${r.lift.toFixed(1)}× чаще среднего</small></div><b class="fail">${pct(r.rate)}%</b></div>`).join('')}</div>` : '';
     const ai = A.settings.provider !== 'none' && A.settings.key;
-    return `<h1>Анализ</h1>
+    return `<div class="row sp"><h1>Анализ</h1><button class="btn small ghost" data-act="go" data-to="report">Отчёт за неделю</button></div>
     <div class="card ${sim.pass > 0.75 ? 'glow' : ''}"><div class="row" style="gap:16px">${ring(sim.pass, sim.pass > 0.75 ? 'var(--lime)' : sim.pass > 0.4 ? 'var(--orange)' : 'var(--rasp)')}<div class="grow"><b>Шанс сдать</b><p class="muted small">Точный расчёт по текущей оценке каждого вопроса, с правилами «+5 вопросов за ошибку». Ожидаемо ${sim.errors.toFixed(1)} ошибки на билет.</p></div></div>
       <div class="row mt small muted" style="flex-wrap:wrap"><span class="chip">выучено ${pg.mastered}</span><span class="chip">в процессе ${pg.learning}</span><span class="chip">не встречались ${ctx.N - pg.seen}</span></div></div>
     <h2>Динамика</h2><div class="card">${chart}</div>
@@ -345,8 +424,15 @@ const VIEWS = {
       <label class="f">Цвет иконок</label>${seg('ico', [['color', 'Цветные'], ['accent', 'Акцент'], ['dark', 'Тёмные']])}
       <label class="f">Значки на фоне</label>${seg('pattern', [[true, 'Вкл'], [false, 'Выкл']])}
       <label class="f">Скругления</label>${seg('radius', [['s', 'Мелкие'], ['m', 'Средние'], ['l', 'Крупные']])}
+      <label class="f">Шрифт</label>${seg('font', [['norms', 'TT Norms Pro'], ['system', 'Системный'], ['round', 'Округлый'], ['serif', 'С засечками']])}
+      <p class="muted small" id="fontst">${s.font === 'norms' || !s.font ? 'Проверяю файлы шрифта…' : ''}</p>
       <label class="f">Размер текста</label>${seg('fs', [['s', 'Меньше'], ['m', 'Обычный'], ['l', 'Больше']])}
       <label class="f">Анимации</label>${seg('anim', [[true, 'Вкл'], [false, 'Выкл']])}</div>
+    <h2>Напоминания</h2><div class="card">${(() => { const c = remCfg(), perm = 'Notification' in window ? Notification.permission : 'none';
+      return `<label class="f" style="margin-top:0">Напоминать о повторе</label><div class="seg"><button data-act="remon" data-v="1" class="${c.on ? 'on' : ''}">Вкл</button><button data-act="remon" data-v="0" class="${c.on ? '' : 'on'}">Выкл</button></div>
+      <label class="f">Время</label><input type="time" value="${c.time}" data-rem="time">
+      <div class="row mt" style="flex-wrap:wrap"><button class="btn small ghost" data-act="remperm">Разрешить уведомления</button><button class="btn small ghost" data-act="remics">Добавить в календарь</button></div>
+      <p class="muted small mt">${perm === 'granted' ? 'Уведомления разрешены.' : perm === 'denied' ? 'Уведомления заблокированы в настройках браузера.' : perm === 'none' ? 'Этот браузер не поддерживает уведомления.' : 'Уведомления ещё не разрешены.'} Сайт не может присылать их, когда закрыт: напоминание придёт, если страница открыта или добавлена на экран «Домой». Чтобы напоминание приходило всегда, добавьте событие в календарь телефона. Оно будет повторяться каждый день.</p>`; })()}</div>
     <h2>ИИ-помощник</h2><div class="card"><p class="muted small">Подробные разборы ошибок «простыми словами» и план на неделю. Ключ хранится только в этом браузере и уходит напрямую провайдеру. Без ключа работают официальные пояснения и локальный анализ.</p>
       <label class="f">Провайдер</label>${sel('provider', [['none', 'Не использовать'], ['anthropic', 'Anthropic (Claude)'], ['openai', 'OpenAI-совместимый API']])}
       <label class="f">API-ключ</label><input type="password" data-set="key" value="${esc(s.key)}" autocomplete="off" placeholder="sk-…">
@@ -392,27 +478,50 @@ function tick() {
 function shell(inner, prog) {
   $('#run').innerHTML = `<div class="in"><div class="rh"><button class="x" data-act="quit" aria-label="Закрыть">${ICON.x}</button><div class="bar"><i style="width:${prog}%"></i></div>${R.deadline ? '<span class="timer" id="timer"></span>' : ''}</div>${inner}</div>`;
   $('#run').scrollTop = 0; tick(); fx();
+  { const a = $('#qnav .cur'); if (a) { const n = a.parentElement; n.scrollLeft = a.offsetLeft - n.clientWidth / 2 + a.offsetWidth / 2; } }
+}
+
+/** Счётчик и номера вопросов: цвет — верно/неверно, нажатие открывает пройденный вопрос. */
+function counter(pos) {
+  const n = R.rows.length, ok = R.rows.filter((r) => r.ok).length, total = R.queue.length;
+  return `${pos + 1} / ${total}${R.feedback && n && R.mode !== 'blitz' ? ` · <b class="pass">✓ ${ok}</b> <b class="fail">✕ ${n - ok}</b>` : ''}`;
+}
+function navHtml(active) {
+  if (['blitz', 'cards'].includes(R.mode)) return '';
+  return `<div class="qnav" id="qnav">${R.queue.map((_, i) => {
+    const r = R.rows[i], st = r ? (R.feedback ? (r.ok ? 'ok' : 'bad') : 'done') : 'todo', can = r || i === R.cur;
+    return `<button class="qd ${st} ${i === active ? 'cur' : ''}" data-act="qgo" data-p="${i}" ${can ? '' : 'disabled'} aria-label="Вопрос ${i + 1}${r && R.feedback ? (r.ok ? ', верно' : ', ошибка') : ''}">${i + 1}</button>`;
+  }).join('')}</div>`;
+}
+function viewQ(pos) {
+  const r = R.rows[pos], it = R.queue[pos]; if (!r || !it) return;
+  const u = A.ctx.units[it.ix], perm = r.perm || u.a.map((_, i) => i), isCur = pos === R.cur; R.viewing = pos;
+  const opts = perm.map((o, i) => { const chosen = o === r.ch, cls = R.feedback ? (o === u.c ? 'ok' : chosen ? 'bad' : 'dim') : (chosen ? 'sel' : ''); return `<button class="opt ${cls}" disabled style="animation:none"><span class="n">${i + 1}</span><span>${esc(u.a[o])}</span></button>`; }).join('');
+  const tail = R.feedback ? feedback(it.ix, r.ch, r.ok, r.ms, !isCur) : `<div class="fb"><p class="muted small">Ответ принят. Верный ответ и разбор покажем в конце.</p>${isCur ? '' : '<div class="sticky"><button class="btn block" data-act="qcur">К текущему вопросу</button></div>'}</div>`;
+  shell(`<div class="qa"><div class="row sp small muted"><span>${esc(R.title)} · просмотр</span><span>${counter(pos)}</span></div>${navHtml(pos)}
+    ${qimg(it && A.ctx.units[it.ix])}<div class="qtext">${esc(u.q)}</div>${opts}${tail}</div>`, 100 * R.cur / R.queue.length);
 }
 function showQ() {
   const it = R.queue[R.cur]; if (!it) return finish();
   const u = A.ctx.units[it.ix];
-  R.perm = R.shuffle ? shuffle(u.a.map((_, i) => i)) : u.a.map((_, i) => i);
-  R.shownAt = Date.now(); R.locked = false;
+  if (R.permFor !== R.cur) { R.perm = R.shuffle ? shuffle(u.a.map((_, i) => i)) : u.a.map((_, i) => i); R.shownAt = Date.now(); R.permFor = R.cur; }
+  R.locked = false; R.viewing = null;
   const total = R.queue.length, label = it.similarTo !== undefined ? 'Похожий вопрос — проверка понимания' : it.rep ? 'Повторим ещё раз' : '';
-  shell(`<div class="qa"><div class="row sp small muted"><span>${esc(R.title)}${R.phase === 'extra' ? ' · дополнительные' : ''}</span><span>${R.cur + 1} / ${total}</span></div>
+  shell(`<div class="qa"><div class="row sp small muted"><span>${esc(R.title)}${R.phase === 'extra' ? ' · дополнительные' : ''}</span><span>${counter(R.cur)}</span></div>
+    ${navHtml(R.cur)}
     ${R.mode === 'blitz' ? `<div class="qt"><i style="animation-duration:12s"></i></div><div class="row sp"><span class="pill" id="pill">×${R.blitz.combo}</span><span class="pill" id="xpp">${R.blitz.xp} XP</span></div>` : ''}
     ${label ? `<span class="chip on" style="margin-top:8px">${label}</span>` : ''}
-    ${u.im ? `<img class="qimg" src="${A.imgs[u.im] || ''}" alt="Иллюстрация к вопросу" onerror="this.remove()">` : ''}
+    ${qimg(u)}
     <div class="qtext">${esc(u.q)}</div>
     ${R.perm.map((o, i) => `<button class="opt" style="--i:${i}" data-act="ans" data-i="${i}"><span class="n">${i + 1}</span><span>${esc(u.a[o])}</span></button>`).join('')}
     <div id="fb"></div></div>`, 100 * R.cur / total);
   if (R.mode === 'blitz') { clearTimeout(R.qTimer); R.qTimer = setTimeout(blitzTimeout, 12000); }
 }
 function answer(dp) {
-  if (R.locked) return; R.locked = true; clearTimeout(R.qTimer);
+  if (R.locked || R.viewing != null) return; R.locked = true; clearTimeout(R.qTimer);
   const it = R.queue[R.cur], u = A.ctx.units[it.ix], ch = R.perm[dp], ms = Date.now() - R.shownAt;
   const ok = record(it.ix, dp, ch, ms); R.answered++;
-  R.rows.push({ ix: it.ix, ch, ok, ms, phase: R.phase, rep: it.rep });
+  R.rows.push({ ix: it.ix, ch, ok, ms, phase: R.phase, rep: it.rep, perm: R.perm });
   if (!R.feedback) return next();
   const opts = document.querySelectorAll('.opt');
   opts.forEach((b, i) => { b.disabled = true; const o = R.perm[i]; if (o === u.c) b.classList.add('ok'); else if (i === dp) b.classList.add('bad'); else b.classList.add('dim'); });
@@ -454,7 +563,7 @@ function explBlock(u) {
   const uniq = [...new Set(refs.length && u.r ? [u.r] : refs)];
   return `<div class="expl">${fmtExpl(u.e)}</div>${uniq.length ? `<div class="refs">${uniq.map((r) => `<span class="chip">${esc(r)}</span>`).join('')}</div>` : ''}`;
 }
-function feedback(ix, ch, ok, ms) {
+function feedback(ix, ch, ok, ms, past = false) {
   const u = A.ctx.units[ix], { ctx, st } = A;
   let h = `<div class="fb"><div class="verdict ${ok ? 'ok' : 'bad'}">${ok ? ICON.check.replace('<svg', '<svg width="22" height="22"') + 'Верно' : ICON.cross.replace('<svg', '<svg width="22" height="22"') + 'Ошибка'}</div>`;
   if (!ok) {
@@ -471,6 +580,7 @@ function feedback(ix, ch, ok, ms) {
     const c = store.ai()[u.id + ':' + ch];
     h += `<div class="card"><button class="btn small ghost" data-act="ai" data-ix="${ix}" data-ch="${ch}">${ICON.spark.replace('<svg', '<svg width="18" height="18"')} ${c ? 'Подробный разбор (ИИ)' : 'Объяснить подробнее (ИИ)'}</button><div id="aiBox" class="ai mt">${c ? AI.md(c) : ''}</div></div>`;
   }
+  if (past) return h + '<div class="sticky"><button class="btn block" data-act="qcur">К текущему вопросу</button></div></div>';
   const last = R.cur + 1 >= R.queue.length;
   return h + `<div class="sticky"><button class="btn block" data-act="next">${last ? 'Завершить' : 'Дальше'}</button></div></div>`;
 }
@@ -627,6 +737,8 @@ const ACT = {
   flip: flipCard,
   cknow: (d) => cardMark(+d.v),
   why: cardWhy,
+  qgo: (d) => { const p = +d.p, answered = R.rows.length > R.cur; if (!R.viewing && R.viewing !== 0 && p === R.cur && !answered) return; if (p === R.cur && !answered) { showQ(); return; } viewQ(p); },
+  qcur: () => { R.viewing = null; if (R.rows.length > R.cur) viewQ(R.cur); else showQ(); },
   cz: (d, el) => el.classList.toggle('on'),
   czall: (d, el) => { el.closest('.card, .back, .fc')?.querySelectorAll('.cz').forEach((c) => c.classList.add('on')); },
   go: (d) => { location.hash = '#/' + d.to; },
@@ -637,6 +749,9 @@ const ACT = {
   resume: () => showQ(),
   again: () => { const m = R.mode === 'cardtest' ? 'cards' : R.mode, o = { topic: R.topic, t: R.ticket }; closeRun(false); start(m === 'ticket' ? 'smart' : m, o); },
   train: () => { maybeTrain(true); route(); },
+  async remon(d) { const c = remCfg(); c.on = d.v === '1'; if (c.on && 'Notification' in window && Notification.permission === 'default') { try { await Notification.requestPermission(); } catch {} } saveSettings(); remTick(); route(); },
+  async remperm() { if (!('Notification' in window)) return toast('Браузер не поддерживает уведомления'); try { const r = await Notification.requestPermission(); toast(r === 'granted' ? 'Уведомления разрешены' : 'Уведомления не разрешены'); } catch { toast('Не удалось запросить разрешение'); } route(); },
+  remics: () => { remIcs(); toast('Откройте файл, чтобы добавить событие в календарь', 3600); },
   export: () => { const b = new Blob([JSON.stringify(store.exportAll())], { type: 'application/json' }); const a = document.createElement('a'); a.href = URL.createObjectURL(b); a.download = 'pdd-progress.json'; a.click(); },
   import: () => $('#imp').click(),
   reset: () => { if (confirm('Удалить весь прогресс на этом устройстве?')) { store.reset(); A.settings = store.settings(); rebuild(); route(); toast('Сброшено'); } },
@@ -680,6 +795,7 @@ document.addEventListener('change', async (e) => {
     try { store.importAll(JSON.parse(await t.files[0].text())); A.settings = store.settings(); rebuild(); route(); toast('Прогресс загружен'); } catch (err) { toast(err.message); }
     return;
   }
+  if (t.dataset.rem) { remCfg()[t.dataset.rem] = t.value || '19:00'; remCfg().last = ''; saveSettings(); return; }
   if (t.dataset.accent !== undefined) { A.settings.accent = t.value; store.saveSettings(A.settings); applyStyle(); return; }
   if (t.dataset.set) {
     let v = t.value; if (v === 'true') v = true; else if (v === 'false') v = false; else if (t.dataset.set === 'goal') v = +v;
@@ -689,7 +805,7 @@ document.addEventListener('change', async (e) => {
 });
 document.addEventListener('keydown', (e) => {
   if (!R || $('#run').hidden) return;
-  if (/^[1-5]$/.test(e.key) && !R.locked) { const i = +e.key - 1; if (R.perm && i < R.perm.length) answer(i); }
+  if (/^[1-5]$/.test(e.key) && !R.locked && R.viewing == null) { const i = +e.key - 1; if (R.perm && i < R.perm.length) answer(i); }
   else if ((e.key === 'Enter' || e.key === ' ') && R.locked && R.feedback && $('[data-act=next]')) { e.preventDefault(); next(); }
 });
 window.addEventListener('pagehide', () => store.flush(A.log));
@@ -699,5 +815,6 @@ window.addEventListener('hashchange', route);
   applyStyle();
   try { await loadCat(A.settings.cat); route(); }
   catch (e) { $('#app').innerHTML = `<div class="card"><b>Не удалось запустить</b><p class="muted">${esc(e.message)}. Откройте сайт через GitHub Pages или локальный сервер (python3 -m http.server), а не как файл.</p></div>`; }
-  if ('serviceWorker' in navigator) { /* офлайн-режим можно добавить позже */ }
+  if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(() => {});
+  setInterval(remTick, 30000); document.addEventListener('visibilitychange', () => { if (!document.hidden) remTick(); }); remTick();
 })();
