@@ -241,3 +241,9 @@ html[data-theme=light] input[type=time]{color-scheme:light}
 html[data-font=system]{--font:-apple-system,BlinkMacSystemFont,"SF Pro Text","Segoe UI",Roboto,"Helvetica Neue",Arial,sans-serif}
 html[data-font=round]{--font:ui-rounded,"SF Pro Rounded","Hiragino Maru Gothic ProN","Varela Round",-apple-system,BlinkMacSystemFont,"SF Pro Text","Segoe UI",Roboto,"Helvetica Neue",Arial,sans-serif}
 html[data-font=serif]{--font:"New York","Iowan Old Style","Palatino Linotype",Georgia,serif}
+/* переполнение: сегменты переносятся, поле времени не шире блока */
+.seg{flex-wrap:wrap}
+.seg button{flex:1 1 auto;min-width:0;white-space:nowrap;padding:9px 12px}
+.card p,.card label{overflow-wrap:anywhere}
+input[type=time]{display:block;width:100%;max-width:100%;min-width:0;-webkit-appearance:none;appearance:none;text-align:center;line-height:1.3;min-height:50px}
+input[type=time]::-webkit-date-and-time-value{text-align:center;min-width:0}
