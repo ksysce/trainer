@@ -30,10 +30,25 @@ const ICON = {
   spark: I('<path d="M12 3l1.8 5.2L19 10l-5.2 1.8L12 17l-1.8-5.2L5 10l5.2-1.8zM19 16l.8 2.2L22 19l-2.2.8L19 22l-.8-2.2L16 19l2.2-.8z"/>'),
 };
 const MODE = { diag100: 'd', cards: 'c', cardtest: 'c', blitz: 'b', freq: 'f', freqx: 'f', smart: 's', diag: 'd', topic: 't', errors: 'e', review: 'r', ticket: 'k', exam: 'x' };
-const A = { settings: store.settings(), ctx: null, st: null, log: [], nn: null, cache: {}, sel: null, training: false };
+const A = { open: new Set(JSON.parse(sessionStorage.getItem('pdd.open') || '[]')), settings: store.settings(), ctx: null, st: null, log: [], nn: null, cache: {}, sel: null, training: false };
 let R = null; // текущая сессия
 
 // ───────── утилиты интерфейса ─────────
+// ───────── виброотклик ─────────
+// Android: navigator.vibrate. iPhone (iOS 17.4+/18): Safari не даёт vibrate, но нажатие на скрытый переключатель
+// <input switch> даёт системный «тик» — используем его. Работает только из обработчика нажатия.
+const HAP = { tap: 7, ok: 14, bad: [28, 45, 28], done: [14, 60, 22, 60, 34], sel: 5 };
+let hapSw = null;
+function haptic(k = 'tap') {
+  if (A.settings.haptic === false) return;
+  try {
+    if (navigator.vibrate) { navigator.vibrate(HAP[k]); return; }
+    if (!hapSw) { hapSw = document.createElement('label'); hapSw.setAttribute('aria-hidden', 'true'); hapSw.style.cssText = 'position:fixed;left:-99px;top:-99px;opacity:0;pointer-events:none';
+      hapSw.innerHTML = '<input type="checkbox" switch tabindex="-1">'; document.body.appendChild(hapSw); }
+    const n = k === 'bad' ? 2 : k === 'done' ? 3 : 1;
+    for (let i = 0; i < n; i++) setTimeout(() => hapSw.click(), i * 90);
+  } catch {}
+}
 function toast(t, ms = 2400) { const e = $('#toast'); e.textContent = t; e.classList.add('on'); clearTimeout(toast._t); toast._t = setTimeout(() => e.classList.remove('on'), ms); }
 const DEF_ACC = { dark: '#c8f65d', light: '#3f9d00', classic: '#4c8dff' };
 const ACCENTS = [['#c8f65d', 'Лайм'], ['#ff3d77', 'Малина'], ['#4c8dff', 'Синий'], ['#ffa23d', 'Оранжевый'], ['#2fd1b0', 'Бирюзовый'], ['#a07bff', 'Фиолетовый']];
@@ -423,11 +438,15 @@ const VIEWS = {
   settings() {
     const s = A.settings, seg = (k, o) => `<div class="seg" data-seg="${k}">${o.map(([v, l]) => `<button data-v="${v}" class="${String(s[k]) === String(v) ? 'on' : ''}">${l}</button>`).join('')}</div>`;
     const sel = (k, opts) => `<select data-set="${k}">${opts.map(([v, l]) => `<option value="${v}" ${String(s[k]) === String(v) ? 'selected' : ''}>${l}</option>`).join('')}</select>`;
+    const acc = (id, t, h) => `<details class="acc" data-acc="${id}" ${A.open.has(id) ? 'open' : ''}><summary><span>${t}</span><i></i></summary><div class="accb">${h}</div></details>`;
     return `<h1>Настройки</h1>
-    <div class="card"><label class="f" style="margin-top:0">Комплект билетов</label><div class="seg" data-seg="cat"><button data-v="ab" class="${s.cat === 'ab' ? 'on' : ''}">A, B, M</button><button data-v="cd" class="${s.cat === 'cd' ? 'on' : ''}">C, D</button></div>
+    ${acc('study','Обучение',`<label class="f" style="margin-top:0">Комплект билетов</label><div class="seg" data-seg="cat"><button data-v="ab" class="${s.cat === 'ab' ? 'on' : ''}">A, B, M</button><button data-v="cd" class="${s.cat === 'cd' ? 'on' : ''}">C, D</button></div>
       <label class="f">Цель на день</label>${sel('goal', [[20, '20 ответов'], [40, '40 ответов'], [60, '60 ответов'], [100, '100 ответов']])}
-      <label class="f">Перемешивать варианты ответов (в тренировке)</label>${sel('shuffle', [[true, 'Да — чтобы не запоминать позицию'], [false, 'Нет — как в билете']])}</div>
-    <h2>Внешний вид</h2><div class="card">
+      <label class="f">Подтверждать ответ кнопкой</label>${seg('confirm', [[false, 'Выкл — сразу по нажатию'], [true, 'Вкл']])}
+      <label class="f">Виброотклик</label>${seg('haptic', [[true, 'Вкл'], [false, 'Выкл']])}
+      <p class="muted small">${navigator.vibrate ? 'Короткая вибрация при нажатиях, верном и неверном ответе.' : 'Этот браузер не даёт прямой вибрации. На iPhone с iOS 18 и новее отклик идёт через системный тактильный «тик»: он работает, если включено «Настройки → Звуки, тактильные сигналы → Системные тактильные сигналы».'}</p>
+      <label class="f">Перемешивать варианты ответов (в тренировке)</label>${sel('shuffle', [[true, 'Да — чтобы не запоминать позицию'], [false, 'Нет — как в билете']])}`)}
+    ${acc('look','Оформление',`
       <label class="f" style="margin-top:0">Тема</label>${seg('theme', [['dark', 'Тёмная'], ['light', 'Светлая'], ['classic', 'Классика']])}
       <label class="f">Акцентный цвет</label><div class="sw">${ACCENTS.map(([c, n]) => `<button class="swb ${s.accent === c ? 'on' : ''}" style="background:${c}" data-act="accent" data-c="${c}" aria-label="${n}"></button>`).join('')}<label class="swb custom ${s.accent && !ACCENTS.some((a) => a[0] === s.accent) ? 'on' : ''}" aria-label="Свой цвет"><input type="color" data-accent value="${s.accent || DEF_ACC[s.theme]}"></label>${s.accent ? '<button class="btn small ghost" data-act="accent" data-c="">Сбросить</button>' : ''}</div>
       <label class="f">Объём иконок</label><div class="rng"><input type="range" min="0" max="100" value="${s.vol ?? 70}" data-range="vol"><output>${s.vol ?? 70}%</output></div>
@@ -439,20 +458,20 @@ const VIEWS = {
       <label class="f">Шрифт</label>${seg('font', [['norms', 'TT Norms Pro'], ['system', 'Системный'], ['round', 'Округлый'], ['serif', 'С засечками']])}
       <p class="muted small" id="fontst">${s.font === 'norms' || !s.font ? 'Проверяю файлы шрифта…' : ''}</p>
       <label class="f">Размер текста</label>${seg('fs', [['s', 'Меньше'], ['m', 'Обычный'], ['l', 'Больше']])}
-      <label class="f">Анимации</label>${seg('anim', [[true, 'Вкл'], [false, 'Выкл']])}</div>
-    <h2>Напоминания</h2><div class="card">${(() => { const c = remCfg(), perm = 'Notification' in window ? Notification.permission : 'none';
+      <label class="f">Анимации</label>${seg('anim', [[true, 'Вкл'], [false, 'Выкл']])}`)}
+    ${acc('rem','Напоминания',`${(() => { const c = remCfg(), perm = 'Notification' in window ? Notification.permission : 'none';
       return `<label class="f" style="margin-top:0">Напоминать о повторе</label><div class="seg"><button data-act="remon" data-v="1" class="${c.on ? 'on' : ''}">Вкл</button><button data-act="remon" data-v="0" class="${c.on ? '' : 'on'}">Выкл</button></div>
       <label class="f">Время</label><input type="time" value="${c.time}" data-rem="time">
       <div class="row mt" style="flex-wrap:wrap"><button class="btn small ghost" data-act="remperm">Разрешить уведомления</button><button class="btn small ghost" data-act="remics">Добавить в календарь</button></div>
-      <p class="muted small mt">${perm === 'granted' ? 'Уведомления разрешены.' : perm === 'denied' ? 'Уведомления заблокированы в настройках браузера.' : perm === 'none' ? 'Этот браузер не поддерживает уведомления.' : 'Уведомления ещё не разрешены.'} Сайт не может присылать их, когда закрыт: напоминание придёт, если страница открыта или добавлена на экран «Домой». Чтобы напоминание приходило всегда, добавьте событие в календарь телефона. Оно будет повторяться каждый день.</p>`; })()}</div>
-    <h2>ИИ-помощник</h2><div class="card"><p class="muted small">Подробные разборы ошибок «простыми словами» и план на неделю. Ключ хранится только в этом браузере и уходит напрямую провайдеру. Без ключа работают официальные пояснения и локальный анализ.</p>
+      <p class="muted small mt">${perm === 'granted' ? 'Уведомления разрешены.' : perm === 'denied' ? 'Уведомления заблокированы в настройках браузера.' : perm === 'none' ? 'Этот браузер не поддерживает уведомления.' : 'Уведомления ещё не разрешены.'} Сайт не может присылать их, когда закрыт: напоминание придёт, если страница открыта или добавлена на экран «Домой». Чтобы напоминание приходило всегда, добавьте событие в календарь телефона. Оно будет повторяться каждый день.</p>`; })()}`)}
+    ${acc('ai','ИИ-помощник',`<p class="muted small">Подробные разборы ошибок «простыми словами» и план на неделю. Ключ хранится только в этом браузере и уходит напрямую провайдеру. Без ключа работают официальные пояснения и локальный анализ.</p>
       <label class="f">Провайдер</label>${sel('provider', [['none', 'Не использовать'], ['anthropic', 'Anthropic (Claude)'], ['openai', 'OpenAI-совместимый API']])}
       <label class="f">API-ключ</label><input type="password" data-set="key" value="${esc(s.key)}" autocomplete="off" placeholder="sk-…">
       <label class="f">Модель</label><input type="text" data-set="model" value="${esc(s.model)}">
-      ${s.provider === 'openai' ? `<label class="f">Базовый URL</label><input type="text" data-set="base" value="${esc(s.base)}">` : ''}</div>
-    <h2>Данные</h2><div class="card"><p class="muted small">Прогресс хранится в браузере. Чтобы перенести на другое устройство, сохраните файл и загрузите его там.</p>
-      <div class="row mt" style="flex-wrap:wrap"><button class="btn small ghost" data-act="export">Сохранить в файл</button><button class="btn small ghost" data-act="import">Загрузить из файла</button><button class="btn small ghost" data-act="reset" style="color:var(--bad)">Сбросить всё</button></div><input type="file" id="imp" accept=".json" hidden></div>
-    <h2>О проекте</h2><div class="card muted small"><p>Вопросы, картинки и пояснения — из открытого набора <b>etspring/pdd_russia</b> (экзаменационные билеты ГИБДД). Это неофициальный учебный тренажёр: перед экзаменом сверяйтесь с действующей редакцией ПДД.</p></div>`;
+      ${s.provider === 'openai' ? `<label class="f">Базовый URL</label><input type="text" data-set="base" value="${esc(s.base)}">` : ''}`)}
+    ${acc('data','Прогресс и данные',`<p class="muted small">Прогресс хранится в браузере. Чтобы перенести на другое устройство, сохраните файл и загрузите его там.</p>
+      <div class="row mt" style="flex-wrap:wrap"><button class="btn small ghost" data-act="export">Сохранить в файл</button><button class="btn small ghost" data-act="import">Загрузить из файла</button><button class="btn small ghost" data-act="reset" style="color:var(--bad)">Сбросить всё</button></div><input type="file" id="imp" accept=".json" hidden>`)}
+    ${acc('about','О проекте',`<div class="muted small"><p>Вопросы, картинки и пояснения — из открытого набора <b>etspring/pdd_russia</b> (экзаменационные билеты ГИБДД). Это неофициальный учебный тренажёр: перед экзаменом сверяйтесь с действующей редакцией ПДД.</p></div>`)}`;
   },
 };
 
@@ -517,7 +536,7 @@ function showQ() {
   const it = R.queue[R.cur]; if (!it) return finish();
   const u = A.ctx.units[it.ix];
   if (R.permFor !== R.cur) { R.perm = R.shuffle ? shuffle(u.a.map((_, i) => i)) : u.a.map((_, i) => i); R.shownAt = Date.now(); R.permFor = R.cur; }
-  R.locked = false; R.viewing = null;
+  R.locked = false; R.viewing = null; R.sel = null;
   const total = R.queue.length, label = it.similarTo !== undefined ? 'Похожий вопрос — проверка понимания' : it.rep ? 'Повторим ещё раз' : '';
   shell(`<div class="qa"><div class="row sp small muted"><span>${esc(R.title)}${R.phase === 'extra' ? ' · дополнительные' : ''}</span><span>${counter(R.cur)}</span></div>
     ${navHtml(R.cur)}
@@ -526,13 +545,14 @@ function showQ() {
     ${qimg(u)}
     <div class="qtext">${esc(u.q)}</div>
     ${R.perm.map((o, i) => `<button class="opt" style="--i:${i}" data-act="ans" data-i="${i}"><span class="n">${i + 1}</span><span>${esc(u.a[o])}</span></button>`).join('')}
-    <div id="fb"></div></div>`, 100 * R.cur / total);
+    <div id="fb">${A.settings.confirm && R.mode !== 'blitz' ? '<div class="sticky" id="cf"><button class="btn block" data-act="confirm" disabled>Выберите ответ</button></div>' : ''}</div></div>`, 100 * R.cur / total);
   if (R.mode === 'blitz') { clearTimeout(R.qTimer); R.qTimer = setTimeout(blitzTimeout, 12000); }
 }
 function answer(dp) {
   if (R.locked || R.viewing != null) return; R.locked = true; clearTimeout(R.qTimer);
   const it = R.queue[R.cur], u = A.ctx.units[it.ix], ch = R.perm[dp], ms = Date.now() - R.shownAt;
-  const ok = record(it.ix, dp, ch, ms); R.answered++;
+  const cfb = $('#cf'); if (cfb) cfb.remove();
+  const ok = record(it.ix, dp, ch, ms); R.answered++; haptic(ok ? 'ok' : 'bad');
   R.rows.push({ ix: it.ix, ch, ok, ms, phase: R.phase, rep: it.rep, perm: R.perm });
   if (!R.feedback) return next();
   const opts = document.querySelectorAll('.opt');
@@ -756,7 +776,14 @@ const ACT = {
   go: (d) => { location.hash = '#/' + d.to; },
   pick: (d) => { A.sel = A.sel === +d.t ? null : +d.t; route(); },
   quit: () => { if (R && R.rows.length && !$('#run').querySelector('.big,h1') && !confirm('Выйти? Прогресс ответов сохранён.')) return; closeRun(); },
-  ans: (d) => answer(+d.i),
+  ans: (d) => {
+    if (A.settings.confirm && R && R.mode !== 'blitz' && !R.locked && R.viewing == null) {
+      R.sel = +d.i; document.querySelectorAll('.opt').forEach((b, i) => b.classList.toggle('sel', i === R.sel));
+      const c = $('#cf .btn'); if (c) { c.disabled = false; c.textContent = 'Ответить'; } haptic('sel'); return;
+    }
+    answer(+d.i);
+  },
+  confirm: () => { if (R && R.sel != null && !R.locked) answer(R.sel); },
   next,
   resume: () => showQ(),
   again: () => { const m = R.mode === 'cardtest' ? 'cards' : R.mode, o = { topic: R.topic, t: R.ticket }; closeRun(false); start(m === 'ticket' ? 'smart' : m, o); },
@@ -784,6 +811,7 @@ const ACT = {
   },
 };
 document.addEventListener('click', (e) => {
+  if (e.target.closest('.btn,.chip,.tile,.tab,.seg button,.swb,summary,[data-act=go]') && !e.target.closest('[data-act=ans],[data-act=confirm]')) haptic('tap');
   const btn = e.target.closest('.btn');
   if (btn && A.settings.anim !== false) { const r = btn.getBoundingClientRect(); btn.style.setProperty('--x', (e.clientX - r.left) + 'px'); btn.style.setProperty('--y', (e.clientY - r.top) + 'px'); btn.classList.add('rip'); setTimeout(() => btn.classList.remove('rip'), 60); }
   const b = e.target.closest('[data-act]');
@@ -796,6 +824,11 @@ document.addEventListener('click', (e) => {
     if (k === 'cat') loadCat(v).then(route); else route();
   }
 });
+document.addEventListener('toggle', (e) => {
+  const d = e.target; if (!d.dataset || !d.dataset.acc) return;
+  d.open ? A.open.add(d.dataset.acc) : A.open.delete(d.dataset.acc);
+  try { sessionStorage.setItem('pdd.open', JSON.stringify([...A.open])); } catch {}
+}, true);
 document.addEventListener('input', (e) => {
   const t = e.target; if (!t.dataset.range) return;
   A.settings[t.dataset.range] = +t.value; t.nextElementSibling.textContent = t.value + '%'; applyStyle();
@@ -817,7 +850,8 @@ document.addEventListener('change', async (e) => {
 });
 document.addEventListener('keydown', (e) => {
   if (!R || $('#run').hidden) return;
-  if (/^[1-5]$/.test(e.key) && !R.locked && R.viewing == null) { const i = +e.key - 1; if (R.perm && i < R.perm.length) answer(i); }
+  if (/^[1-5]$/.test(e.key) && !R.locked && R.viewing == null) { const i = +e.key - 1; if (R.perm && i < R.perm.length) ACT.ans({ i }); }
+  else if (e.key === 'Enter' && R && R.sel != null && !R.locked && A.settings.confirm) { e.preventDefault(); answer(R.sel); }
   else if ((e.key === 'Enter' || e.key === ' ') && R.locked && R.feedback && $('[data-act=next]')) { e.preventDefault(); next(); }
 });
 window.addEventListener('pagehide', () => store.flush(A.log));

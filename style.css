@@ -247,3 +247,13 @@ html[data-font=serif]{--font:"New York","Iowan Old Style","Palatino Linotype",Ge
 .card p,.card label{overflow-wrap:anywhere}
 input[type=time]{display:block;width:100%;max-width:100%;min-width:0;-webkit-appearance:none;appearance:none;text-align:center;line-height:1.3;min-height:50px}
 input[type=time]::-webkit-date-and-time-value{text-align:center;min-width:0}
+/* вкладки настроек */
+details.acc{margin-top:12px;background:var(--card);border:1px solid var(--line);border-radius:var(--r);box-shadow:var(--shadow);backdrop-filter:blur(14px);-webkit-backdrop-filter:blur(14px);overflow:hidden}
+details.acc>summary{list-style:none;display:flex;align-items:center;justify-content:space-between;padding:16px;font-weight:700;font-size:17px;cursor:pointer;-webkit-user-select:none;user-select:none}
+details.acc>summary::-webkit-details-marker{display:none}
+details.acc>summary i{width:10px;height:10px;border-right:2.5px solid var(--muted);border-bottom:2.5px solid var(--muted);transform:rotate(45deg) translate(-2px,-2px);transition:transform .25s}
+details.acc[open]>summary i{transform:rotate(-135deg) translate(-2px,-2px)}
+details.acc .accb{padding:0 16px 16px;animation:rise .3s both}
+details.acc .accb>.f:first-child,details.acc .accb>label.f:first-child{margin-top:0}
+.opt.sel{border-color:var(--accent,var(--blue));box-shadow:0 0 0 1px var(--accent,var(--blue)) inset}
+details.acc>summary::after{content:none}
