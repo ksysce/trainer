@@ -819,3 +819,9 @@ window.addEventListener('hashchange', route);
   if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(() => {});
   setInterval(remTick, 30000); document.addEventListener('visibilitychange', () => { if (!document.hidden) remTick(); }); remTick();
 })();
+
+// параллакс фона: значки сдвигаются медленнее, чем контент
+{ const bg = document.querySelector('.bg-icons'); let raf = 0, tx = 0;
+  const upd = () => { raf = 0; bg && bg.style.setProperty('--py', (-(window.scrollY || 0) * 0.18 + tx).toFixed(1) + 'px'); };
+  addEventListener('scroll', () => { raf = raf || requestAnimationFrame(upd); }, { passive: true });
+  addEventListener('deviceorientation', (e) => { if (e.gamma == null) return; tx = Math.max(-12, Math.min(12, e.gamma * 0.3)); raf = raf || requestAnimationFrame(upd); }, { passive: true }); }
