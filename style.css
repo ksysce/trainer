@@ -253,7 +253,34 @@ details.acc>summary{list-style:none;display:flex;align-items:center;justify-cont
 details.acc>summary::-webkit-details-marker{display:none}
 details.acc>summary i{width:10px;height:10px;border-right:2.5px solid var(--muted);border-bottom:2.5px solid var(--muted);transform:rotate(45deg) translate(-2px,-2px);transition:transform .25s}
 details.acc[open]>summary i{transform:rotate(-135deg) translate(-2px,-2px)}
-details.acc .accb{padding:0 16px 16px;animation:rise .3s both}
-details.acc .accb>.f:first-child,details.acc .accb>label.f:first-child{margin-top:0}
+
 .opt.sel{border-color:var(--accent,var(--blue));box-shadow:0 0 0 1px var(--accent,var(--blue)) inset}
 details.acc>summary::after{content:none}
+
+details.acc{animation:rise .45s both;animation-delay:calc(var(--i,0)*70ms);transition:border-color .25s,box-shadow .25s}
+details.acc[open]{border-color:color-mix(in srgb,var(--accent) 40%,var(--line))}
+details.acc>summary{gap:12px;transition:background .2s}details.acc>summary:active{background:rgba(255,255,255,.04)}
+details.acc>summary span{flex:1}
+details.acc>summary .ico{width:34px;height:34px;flex:none}details.acc>summary .ico svg{width:19px;height:19px}
+details.acc>summary .ico{transition:transform .3s cubic-bezier(.3,1.6,.5,1)}details.acc[open]>summary .ico{transform:scale(1.08) rotate(-6deg)}
+.accb{overflow:hidden}.acci{padding:0 16px 16px}.acci>.f:first-child,.acci>label.f:first-child{margin-top:0}
+html[data-anim=off] details.acc,html[data-anim=off] details.acc .ico{animation:none;transition:none}
+/* свой цвет */
+.cpanel{margin-top:12px;padding:12px;border-radius:calc(var(--r)*.7);background:rgba(0,0,0,.25);border:1px solid var(--line)}
+.cpanel[hidden]{display:none}.cr{display:grid;grid-template-columns:104px 1fr;align-items:center;gap:10px;margin:8px 0;font-size:13px;color:var(--muted)}
+.cr input[type=range]{width:100%;accent-color:var(--accent)}
+.hs-h{background:linear-gradient(90deg,#f00,#ff0,#0f0,#0ff,#00f,#f0f,#f00)!important;height:10px!important;border-radius:8px;height:8px;-webkit-appearance:none;appearance:none}
+.hs-h::-webkit-slider-thumb{-webkit-appearance:none;width:22px;height:22px;border-radius:50%;background:#fff;box-shadow:0 1px 5px rgba(0,0,0,.6)}
+.cprev{width:30px;height:30px;border-radius:50%;box-shadow:0 0 0 2px var(--bg),0 0 0 3.5px var(--line)}
+/* объёмный фон */
+.bg-icons{inset:0!important;top:0!important;bottom:0!important;overflow:hidden;background:none!important;animation:none!important;opacity:.36}
+html[data-theme=light] .bg-icons{opacity:.3}
+.bgi{position:absolute;left:0;top:0;will-change:transform}
+.bgi i{display:block;animation:bgfloat var(--t,10s) ease-in-out infinite alternate;animation-delay:var(--dl,0s)}
+.bgi svg{display:block;overflow:visible;filter:drop-shadow(0 7px 7px rgba(0,0,0,.6)) drop-shadow(0 1px 1px rgba(255,255,255,.12))}
+.bgi.far{opacity:.6}.bgi.far svg{filter:blur(1.4px) drop-shadow(0 4px 5px rgba(0,0,0,.5))}
+.bgi.near svg{filter:blur(.6px) drop-shadow(0 14px 12px rgba(0,0,0,.65))}
+html[data-theme=light] .bgi svg{filter:drop-shadow(0 6px 6px rgba(20,30,60,.3))}
+@keyframes bgfloat{from{transform:translate3d(calc(var(--dx)*-1),calc(var(--dy)*-1),0) rotate(calc(var(--r)*-1))}to{transform:translate3d(var(--dx),var(--dy),0) rotate(var(--r))}}
+html[data-anim=off] .bgi i,html[data-anim=off] .bgi{animation:none}
+@media(prefers-reduced-motion:reduce){.bgi i{animation:none}}

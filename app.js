@@ -1,7 +1,7 @@
 import { readinessRange, fitParams, setParams, PAR, PAR_DEFAULT, diagnostic100, prepare, replay, applyAttempt, buildSession, computeProbs, examReadiness, progress, analyze, diagnose, neighbors,
   examExtra, requeue, trainNN, unresolvedErrors, nnWeight, frequentErrors } from './engine.js';
 import { MLP } from './nn.js';
-import { shuffle, pct, DAY, tokens, median } from './util.js';
+import { shuffle, pct, DAY, tokens, median, clamp, mulberry32 } from './util.js';
 import { store } from './store.js';
 import * as AI from './ai.js';
 
@@ -9,6 +9,10 @@ const $ = (s) => document.querySelector(s);
 const esc = (s) => String(s ?? '').replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
 const I = (d, extra = '') => `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" ${extra}>${d}</svg>`;
 const ICON = {
+  palette: I('<path d="M12 3a9 9 0 100 18c1.2 0 2-.8 2-1.8 0-.5-.2-.9-.5-1.2-.3-.4-.5-.8-.5-1.3 0-1 .8-1.7 1.8-1.7H17a4 4 0 004-4c0-4.4-4-8-9-8z"/><circle cx="7.5" cy="11" r="1"/><circle cx="10" cy="7" r="1"/><circle cx="15" cy="7.5" r="1"/>'),
+  bell: I('<path d="M6 17V11a6 6 0 1112 0v6l1.5 2h-15z"/><path d="M10 21h4"/>'),
+  db: I('<ellipse cx="12" cy="6" rx="7" ry="3"/><path d="M5 6v12c0 1.7 3.1 3 7 3s7-1.3 7-3V6M5 12c0 1.7 3.1 3 7 3s7-1.3 7-3"/>'),
+  info: I('<circle cx="12" cy="12" r="9"/><path d="M12 11v6M12 7.5v.5"/>'),
   home: I('<path d="M3 11l9-8 9 8"/><path d="M5 10v10h14V10"/>'),
   ticket: I('<rect x="3" y="5" width="18" height="14" rx="3"/><path d="M9 5v14" stroke-dasharray="2 3"/>'),
   err: I('<circle cx="12" cy="12" r="9"/><path d="M12 7v6M12 16.5v.5"/>'),
@@ -43,13 +47,18 @@ function haptic(k = 'tap') {
   if (A.settings.haptic === false) return;
   try {
     if (navigator.vibrate) { navigator.vibrate(HAP[k]); return; }
-    if (!hapSw) { hapSw = document.createElement('label'); hapSw.setAttribute('aria-hidden', 'true'); hapSw.style.cssText = 'position:fixed;left:-99px;top:-99px;opacity:0;pointer-events:none';
-      hapSw.innerHTML = '<input type="checkbox" switch tabindex="-1">'; document.body.appendChild(hapSw); }
+    if (!hapSw) { hapSw = document.createElement('label'); hapSw.setAttribute('aria-hidden', 'true'); hapSw.style.display = 'none'; hapSw.innerHTML = '<input type="checkbox" switch>'; document.head.append(hapSw); }
+    hapSw.click();                                   // первый «тик» — синхронно, внутри нажатия
     const n = k === 'bad' ? 2 : k === 'done' ? 3 : 1;
-    for (let i = 0; i < n; i++) setTimeout(() => hapSw.click(), i * 90);
+    for (let q = 1; q < n; q++) setTimeout(() => hapSw.click(), q * 85);
   } catch {}
 }
 function toast(t, ms = 2400) { const e = $('#toast'); e.textContent = t; e.classList.add('on'); clearTimeout(toast._t); toast._t = setTimeout(() => e.classList.remove('on'), ms); }
+function hslOf(hex) { const [r, g, b] = [1, 3, 5].map((i) => parseInt(hex.slice(i, i + 2), 16) / 255), mx = Math.max(r, g, b), mn = Math.min(r, g, b), d = mx - mn, l = (mx + mn) / 2;
+  let h = d === 0 ? 0 : mx === r ? ((g - b) / d + 6) % 6 : mx === g ? (b - r) / d + 2 : (r - g) / d + 4; const sa = d === 0 ? 0 : d / (1 - Math.abs(2 * l - 1));
+  return [Math.round(h * 60), Math.round(clamp(sa * 100, 20, 100)), Math.round(clamp(l * 100, 30, 80))]; }
+function hexOf(h, sa, l) { sa /= 100; l /= 100; const k = (n) => (n + h / 30) % 12, a = sa * Math.min(l, 1 - l), f = (n) => l - a * Math.max(-1, Math.min(k(n) - 3, Math.min(9 - k(n), 1)));
+  return '#' + [f(0), f(8), f(4)].map((x) => Math.round(x * 255).toString(16).padStart(2, '0')).join(''); }
 const DEF_ACC = { dark: '#c8f65d', light: '#3f9d00', classic: '#4c8dff' };
 const ACCENTS = [['#c8f65d', 'Лайм'], ['#ff3d77', 'Малина'], ['#4c8dff', 'Синий'], ['#ffa23d', 'Оранжевый'], ['#2fd1b0', 'Бирюзовый'], ['#a07bff', 'Фиолетовый']];
 const lum = (h) => { const [r, g, b] = [1, 3, 5].map((i) => parseInt(h.slice(i, i + 2), 16) / 255).map((v) => (v <= 0.03928 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4)); return 0.2126 * r + 0.7152 * g + 0.0722 * b; };
@@ -438,17 +447,21 @@ const VIEWS = {
   settings() {
     const s = A.settings, seg = (k, o) => `<div class="seg" data-seg="${k}">${o.map(([v, l]) => `<button data-v="${v}" class="${String(s[k]) === String(v) ? 'on' : ''}">${l}</button>`).join('')}</div>`;
     const sel = (k, opts) => `<select data-set="${k}">${opts.map(([v, l]) => `<option value="${v}" ${String(s[k]) === String(v) ? 'selected' : ''}>${l}</option>`).join('')}</select>`;
-    const acc = (id, t, h) => `<details class="acc" data-acc="${id}" ${A.open.has(id) ? 'open' : ''}><summary><span>${t}</span><i></i></summary><div class="accb">${h}</div></details>`;
+    let ai_ = 0; const AI_ = { study: ['book', 'c-lime'], look: ['palette', 'c-rasp'], rem: ['bell', 'c-org'], ai: ['spark', 'c-blue'], data: ['db', 'c-teal'], about: ['info', 'c-blue'] };
+    const acc = (id, t, h) => `<details class="acc" data-acc="${id}" style="--i:${ai_++}" ${A.open.has(id) ? 'open' : ''}><summary><div class="ico ${AI_[id][1]}">${ICON[AI_[id][0]]}</div><span>${t}</span><i></i></summary><div class="accb"><div class="acci">${h}</div></div></details>`;
     return `<h1>Настройки</h1>
     ${acc('study','Обучение',`<label class="f" style="margin-top:0">Комплект билетов</label><div class="seg" data-seg="cat"><button data-v="ab" class="${s.cat === 'ab' ? 'on' : ''}">A, B, M</button><button data-v="cd" class="${s.cat === 'cd' ? 'on' : ''}">C, D</button></div>
       <label class="f">Цель на день</label>${sel('goal', [[20, '20 ответов'], [40, '40 ответов'], [60, '60 ответов'], [100, '100 ответов']])}
       <label class="f">Подтверждать ответ кнопкой</label>${seg('confirm', [[false, 'Выкл — сразу по нажатию'], [true, 'Вкл']])}
       <label class="f">Виброотклик</label>${seg('haptic', [[true, 'Вкл'], [false, 'Выкл']])}
+      <button class="btn small ghost mt" data-act="hapt">Проверить вибрацию</button>
       <p class="muted small">${navigator.vibrate ? 'Короткая вибрация при нажатиях, верном и неверном ответе.' : 'Этот браузер не даёт прямой вибрации. На iPhone с iOS 18 и новее отклик идёт через системный тактильный «тик»: он работает, если включено «Настройки → Звуки, тактильные сигналы → Системные тактильные сигналы».'}</p>
       <label class="f">Перемешивать варианты ответов (в тренировке)</label>${sel('shuffle', [[true, 'Да — чтобы не запоминать позицию'], [false, 'Нет — как в билете']])}`)}
     ${acc('look','Оформление',`
       <label class="f" style="margin-top:0">Тема</label>${seg('theme', [['dark', 'Тёмная'], ['light', 'Светлая'], ['classic', 'Классика']])}
-      <label class="f">Акцентный цвет</label><div class="sw">${ACCENTS.map(([c, n]) => `<button class="swb ${s.accent === c ? 'on' : ''}" style="background:${c}" data-act="accent" data-c="${c}" aria-label="${n}"></button>`).join('')}<label class="swb custom ${s.accent && !ACCENTS.some((a) => a[0] === s.accent) ? 'on' : ''}" aria-label="Свой цвет"><input type="color" data-accent value="${s.accent || DEF_ACC[s.theme]}"></label>${s.accent ? '<button class="btn small ghost" data-act="accent" data-c="">Сбросить</button>' : ''}</div>
+      <label class="f">Акцентный цвет</label><div class="sw">${ACCENTS.map(([c, n]) => `<button class="swb ${s.accent === c ? 'on' : ''}" style="background:${c}" data-act="accent" data-c="${c}" aria-label="${n}"></button>`).join('')}<button class="swb custom ${s.accent && !ACCENTS.some((a) => a[0] === s.accent) ? 'on' : ''}" data-act="custcol" aria-label="Свой цвет"></button>${s.accent ? '<button class="btn small ghost" data-act="accent" data-c="">Сбросить</button>' : ''}</div>
+      <div class="cpanel" id="cpanel" ${A.custOpen ? '' : 'hidden'}>${(() => { const [h, sa, l] = hslOf(s.accent || DEF_ACC[s.theme]); A.hsl = [h, sa, l];
+        return [['h', 'Оттенок', 0, 360, h], ['s', 'Насыщенность', 20, 100, sa], ['l', 'Яркость', 30, 80, l]].map(([k, n, mn, mx, v]) => `<div class="cr"><span>${n}</span><input type="range" min="${mn}" max="${mx}" value="${v}" data-hsl="${k}" class="hs-${k}"></div>`).join('') + `<div class="row mt"><span class="cprev" id="cprev" style="background:${s.accent || DEF_ACC[s.theme]}"></span><b id="chex">${(s.accent || DEF_ACC[s.theme]).toUpperCase()}</b></div>`; })()}</div>
       <label class="f">Объём иконок</label><div class="rng"><input type="range" min="0" max="100" value="${s.vol ?? 70}" data-range="vol"><output>${s.vol ?? 70}%</output></div>
       <label class="f">Прозрачность блоков (размытие остаётся)</label><div class="rng"><input type="range" min="0" max="85" value="${s.glass ?? { dark: 40, light: 28, classic: 22 }[s.theme]}" data-range="glass"><output>${s.glass ?? { dark: 40, light: 28, classic: 22 }[s.theme]}%</output></div>
       <label class="f">Градиент на кнопках</label>${seg('btngrad', [[true, 'Вкл'], [false, 'Выкл']])}
@@ -783,6 +796,8 @@ const ACT = {
     }
     answer(+d.i);
   },
+  hapt: () => { haptic('done'); toast(navigator.vibrate ? 'Если не вибрирует — проверьте беззвучный режим и системные настройки' : 'Если не чувствуете «тик» — включите системные тактильные сигналы'); },
+  custcol: () => { A.custOpen = !A.custOpen; const p = $('#cpanel'); if (p) p.hidden = !A.custOpen; },
   confirm: () => { if (R && R.sel != null && !R.locked) answer(R.sel); },
   next,
   resume: () => showQ(),
@@ -810,6 +825,14 @@ const ACT = {
     btn.disabled = false;
   },
 };
+function toggleAcc(d) {
+  const body = d.querySelector('.accb'), fast = A.settings.anim === false || matchMedia('(prefers-reduced-motion:reduce)').matches;
+  if (body._a) body._a.cancel();
+  if (fast) { d.open = !d.open; return; }
+  if (!d.open) { d.open = true; const h = body.scrollHeight; body._a = body.animate([{ height: '0px', opacity: 0 }, { height: h + 'px', opacity: 1 }], { duration: 340, easing: 'cubic-bezier(.2,.85,.25,1)' }); }
+  else { const h = body.offsetHeight; body._a = body.animate([{ height: h + 'px', opacity: 1 }, { height: '0px', opacity: 0 }], { duration: 240, easing: 'ease-in' }); body._a.onfinish = () => { d.open = false; }; }
+}
+document.addEventListener('click', (e) => { const sm = e.target.closest('details.acc>summary'); if (sm) { e.preventDefault(); toggleAcc(sm.parentElement); } }, true);
 document.addEventListener('click', (e) => {
   if (e.target.closest('.btn,.chip,.tile,.tab,.seg button,.swb,summary,[data-act=go]') && !e.target.closest('[data-act=ans],[data-act=confirm]')) haptic('tap');
   const btn = e.target.closest('.btn');
@@ -830,11 +853,17 @@ document.addEventListener('toggle', (e) => {
   try { sessionStorage.setItem('pdd.open', JSON.stringify([...A.open])); } catch {}
 }, true);
 document.addEventListener('input', (e) => {
-  const t = e.target; if (!t.dataset.range) return;
+  const t = e.target;
+  if (t.dataset.hsl) {
+    A.hsl['hsl'.indexOf(t.dataset.hsl)] = +t.value; const hex = hexOf(...A.hsl); A.settings.accent = hex; applyStyle();
+    const pv = $('#cprev'), hx = $('#chex'); if (pv) pv.style.background = hex; if (hx) hx.textContent = hex.toUpperCase();
+    document.querySelectorAll('.swb').forEach((b) => b.classList.toggle('on', b.classList.contains('custom'))); return;
+  }
+  if (!t.dataset.range) return;
   A.settings[t.dataset.range] = +t.value; t.nextElementSibling.textContent = t.value + '%'; applyStyle();
 });
 document.addEventListener('change', async (e) => {
-  if (e.target.dataset.range) { store.saveSettings(A.settings); return; }
+  if (e.target.dataset.range || e.target.dataset.hsl) { store.saveSettings(A.settings); return; }
   const t = e.target;
   if (t.id === 'imp' && t.files[0]) {
     try { store.importAll(JSON.parse(await t.files[0].text())); A.settings = store.settings(); rebuild(); route(); toast('Прогресс загружен'); } catch (err) { toast(err.message); }
@@ -858,15 +887,35 @@ window.addEventListener('pagehide', () => store.flush(A.log));
 window.addEventListener('hashchange', route);
 
 (async function boot() {
-  applyStyle();
+  applyStyle(); initBg();
   try { await loadCat(A.settings.cat); route(); }
   catch (e) { $('#app').innerHTML = `<div class="card"><b>Не удалось запустить</b><p class="muted">${esc(e.message)}. Откройте сайт через GitHub Pages или локальный сервер (python3 -m http.server), а не как файл.</p></div>`; }
   if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(() => {});
   setInterval(remTick, 30000); document.addEventListener('visibilitychange', () => { if (!document.hidden) remTick(); }); remTick();
 })();
 
-// параллакс фона: значки сдвигаются медленнее, чем контент
-{ const bg = document.querySelector('.bg-icons'); let raf = 0, tx = 0;
-  const upd = () => { raf = 0; bg && bg.style.setProperty('--py', (-(window.scrollY || 0) * 0.18 + tx).toFixed(1) + 'px'); };
-  addEventListener('scroll', () => { raf = raf || requestAnimationFrame(upd); }, { passive: true });
-  addEventListener('deviceorientation', (e) => { if (e.gamma == null) return; tx = Math.max(-12, Math.min(12, e.gamma * 0.3)); raf = raf || requestAnimationFrame(upd); }, { passive: true }); }
+// ───────── фон: объёмные значки, у каждого своя анимация и глубина (параллакс) ─────────
+function initBg() {
+  const root = document.querySelector('.bg-icons'); if (!root || root.dataset.ready) return; root.dataset.ready = '1';
+  const COL = [['#e4ff9a', '#7fb82a'], ['#ff86ab', '#c4194f'], ['#8dbbff', '#2c5fd6'], ['#ffca72', '#e0750f'], ['#c3aaff', '#6a45d6'], ['#92f2d6', '#15a186']];
+  const SH = [(f) => `<path d="M32 9 57 53H7z" fill="${f}" stroke="rgba(255,255,255,.45)" stroke-width="2.5" stroke-linejoin="round"/>`,
+    (f) => `<circle cx="32" cy="32" r="24" fill="${f}" stroke="rgba(255,255,255,.45)" stroke-width="2.5"/><rect x="18" y="28" width="28" height="8" rx="4" fill="rgba(255,255,255,.88)"/>`,
+    (f) => `<path d="M22 8h20l14 14v20L42 56H22L8 42V22z" fill="${f}" stroke="rgba(255,255,255,.45)" stroke-width="2.5" stroke-linejoin="round"/>`,
+    (f) => `<rect x="12" y="12" width="40" height="40" rx="9" transform="rotate(45 32 32)" fill="${f}" stroke="rgba(255,255,255,.45)" stroke-width="2.5"/>`,
+    (f) => `<circle cx="32" cy="32" r="22" fill="${f}" stroke="rgba(255,255,255,.45)" stroke-width="2.5"/><circle cx="32" cy="32" r="9" fill="rgba(0,0,0,.28)"/>`];
+  const rnd = mulberry32(7), N = 20, items = [], LAY = [{ sz: 34, f: 0.06, cls: 'far' }, { sz: 54, f: 0.16, cls: '' }, { sz: 82, f: 0.32, cls: 'near' }];
+  const span = () => innerHeight + 300;
+  for (let i = 0; i < N; i++) {
+    const L = LAY[i % 3], [c1, c2] = COL[i % COL.length], el = document.createElement('div'), id = 'bg' + i;
+    el.className = 'bgi ' + L.cls; el.style.width = el.style.height = L.sz + 'px';
+    el.innerHTML = `<i style="--dx:${(6 + rnd() * 12).toFixed(1)}px;--dy:${(8 + rnd() * 14).toFixed(1)}px;--r:${(rnd() * 16 - 8).toFixed(1)}deg;--t:${(7 + rnd() * 8).toFixed(1)}s;--dl:${(-rnd() * 10).toFixed(1)}s"><svg viewBox="0 0 64 64" width="${L.sz}" height="${L.sz}"><defs><linearGradient id="${id}" x1="0" y1="0" x2="0.4" y2="1"><stop offset="0" stop-color="${c1}"/><stop offset="1" stop-color="${c2}"/></linearGradient><linearGradient id="${id}h" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#fff" stop-opacity=".6"/><stop offset="1" stop-color="#fff" stop-opacity="0"/></linearGradient></defs>${SH[i % SH.length](`url(#${id})`)}<ellipse cx="32" cy="18" rx="17" ry="9" fill="url(#${id}h)"/></svg></i>`;
+    root.appendChild(el); items.push({ el, x: rnd() * 0.92, y0: rnd() * span(), f: L.f, d: i % 3 + 1, sz: L.sz });
+  }
+  let raf = 0, tx = 0;
+  const upd = () => { raf = 0; const sy = window.scrollY || 0, sp = span(), W = innerWidth;
+    for (const it of items) { const y = (((it.y0 - sy * it.f) % sp) + sp) % sp - 150; it.el.style.transform = `translate3d(${(it.x * W + tx * it.d).toFixed(1)}px,${y.toFixed(1)}px,0)`; } };
+  const q = () => { raf = raf || requestAnimationFrame(upd); };
+  addEventListener('scroll', q, { passive: true }); addEventListener('resize', q);
+  addEventListener('deviceorientation', (e) => { if (e.gamma == null) return; tx = Math.max(-14, Math.min(14, e.gamma * 0.35)); q(); }, { passive: true });
+  upd();
+}
