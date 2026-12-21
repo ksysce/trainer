@@ -1,4 +1,4 @@
-import { readinessRange, diagnostic100, prepare, replay, applyAttempt, buildSession, computeProbs, examReadiness, progress, analyze, diagnose, neighbors,
+import { readinessRange, fitParams, setParams, PAR, PAR_DEFAULT, diagnostic100, prepare, replay, applyAttempt, buildSession, computeProbs, examReadiness, progress, analyze, diagnose, neighbors,
   examExtra, requeue, trainNN, unresolvedErrors, nnWeight, frequentErrors } from './engine.js';
 import { MLP } from './nn.js';
 import { shuffle, pct, DAY, tokens, median } from './util.js';
@@ -182,7 +182,7 @@ async function loadCat(cat) {
   A.imgs = null; A.imgP = fetch(`images-${cat}.json`).then((r) => r.json()).then((m) => { A.imgs = m; }).catch(() => { A.imgs = {}; });
 }
 function rebuild() {
-  A.log = store.log(); A.st = replay(A.ctx, A.log);
+  A.log = store.log(); setParams((A.settings.par || {})[A.settings.cat]?.par); A.st = replay(A.ctx, A.log);
   const n = store.nn(A.settings.cat);
   try { A.nn = n ? { model: MLP.fromJSON(n.model), meta: n.meta } : null; } catch { A.nn = null; }
   A.cache = {};
@@ -199,7 +199,16 @@ function record(ix, dp, ch, ms) {
   return ok;
 }
 
+// личные параметры памяти: пересчитываем раз в ~120 ответов (и по кнопке «Переобучить»)
+function maybeFit(force = false) {
+  const n = A.log.length, rec = (A.settings.par || {})[A.settings.cat], last = rec?.at || 0;
+  if (n < 150 || (!force && n - last < 120)) return false;
+  const r = fitParams(A.ctx, A.log, rec?.par);
+  A.settings.par = { ...(A.settings.par || {}), [A.settings.cat]: { par: r.par, at: n, gain: r.gain } }; store.saveSettings(A.settings);
+  setParams(r.par); A.st = replay(A.ctx, A.log); invalidate(); return true;
+}
 async function maybeTrain(force = false) {
+  setTimeout(() => { try { if (maybeFit(force) && location.hash === '#/stats') route(); } catch (e) { console.warn(e); } }, 50);
   const n = A.log.length, last = A.nn?.meta.logLen || 0;
   if (A.training || (!force && (n < 40 || n - last < 25))) return;
   A.training = true;
@@ -402,6 +411,8 @@ const VIEWS = {
       <div class="row mt small muted" style="flex-wrap:wrap"><span class="chip">выучено ${pg.mastered}</span><span class="chip">в процессе ${pg.learning}</span><span class="chip">не встречались ${ctx.N - pg.seen}</span></div></div>
     <h2>Динамика</h2><div class="card">${chart}</div>
     <h2>Что показывает анализ ошибок</h2>${ins}${weakTbl ? '<h2>Слабые места в цифрах</h2>' + weakTbl : ''}
+    <h2>Ваши параметры памяти</h2><div class="card">${(() => { const r = (A.settings.par || {})[A.settings.cat]; if (!r) return '<p class="muted small">Подберутся автоматически после 150 ответов: скорость забывания, эффект разбора ошибок, склонность к случайным промахам и влияние скорости ответа.</p>'; const p = r.par, f = (v) => (v >= 1 ? '×' + v.toFixed(1) : '×' + v.toFixed(2));
+      return `<p>Забываете ${p.fz > 1.15 ? 'медленнее' : p.fz < 0.87 ? 'быстрее' : 'как обычно'} типичного ученика (${f(p.fz)}). Разбор ошибки закрепляется ${p.learn > 0.35 ? 'лучше' : p.learn < 0.25 ? 'слабее' : 'как у большинства'}, повторы укрепляют память ${p.gf > 1.15 ? 'сильнее' : p.gf < 0.87 ? 'слабее' : 'обычно'}.</p><p class="muted small">Подбор по ${r.at} ответам${r.gain > 0.001 ? `, прогноз стал точнее на ${(r.gain * 100).toFixed(1)}%` : ', заметной разницы с типичным учеником нет'}. Обновляется каждые ~120 ответов.${p.lat > 0 ? ' Скорость ответа учитывается: быстрый верный ответ считается более надёжным.' : ''}</p>`; })()}</div>
     <h2>Нейросеть</h2><div class="card"><p>${meta ? `Обучена на ${meta.n} ваших ответах. ${meta.auc != null ? `Качество на отложенных ответах: AUC ${meta.auc.toFixed(2)} (0.5 — угадывание). Влияет на подбор с весом ${pct(w)}%.` : 'Качество пока не проверено.'}` : 'Ещё не обучена: нужно хотя бы 40 ответов.'}</p>
       <p class="muted small">Небольшая сеть работает прямо в браузере и учится только на ваших ответах. Если её прогнозы не лучше угадывания, вес автоматически снижается до нуля.</p>
       <div class="row mt" style="flex-wrap:wrap"><button class="btn small ghost" data-act="train" ${A.training ? 'disabled' : ''}>${A.training ? 'Обучается…' : 'Переобучить'}</button><button class="btn small" data-act="start" data-mode="diag100">Диагностика ×100</button></div>

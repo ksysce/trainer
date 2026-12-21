@@ -105,16 +105,22 @@ function staticFeatures(ctx, u, ix) {
 }
 
 // ───────────────────────── память (упрощённый FSRS) ─────────────────────────
-export const retr = (S, dtDays) => Math.pow(0.9, Math.max(0, dtDays) / S);
+/** Личные параметры модели памяти. По умолчанию — типичный ученик; fitParams подбирает их под ваш журнал ответов.
+ *  fz — скорость забывания (>1 = забываете медленнее), slip — «ошибся, зная», learn — эффект разбора ошибки,
+ *  gf — рост запоминания после верного повтора, s0 — запоминание после первого верного ответа,
+ *  lat — вес времени ответа (быстрый верный = знал, медленный верный = мог угадать). */
+export const PAR_DEFAULT = { fz: 1, slip: 0.08, learn: 0.3, gf: 1, s0: 1.5, lat: 0 };
+export const PAR = { ...PAR_DEFAULT };
+export const setParams = (p) => { Object.assign(PAR, PAR_DEFAULT, p || {}); };
+export const retr = (S, dtDays) => Math.pow(0.9, Math.max(0, dtDays) / (S * PAR.fz));
 const PRIOR_K = 10;
-const SLIP = 0.08, LEARN = 0.3; // вероятность «ошибиться, зная» и «научиться после разбора»
 
 export function newState(ctx) {
   const n = ctx.N;
   return {
     n: new Int32Array(n), ok: new Int32Array(n), lastWrong: new Uint8Array(n), S: new Float32Array(n), L: new Float32Array(n),
     D: new Float32Array(n).fill(5), last: new Float64Array(n), lapses: new Int32Array(n), streak: new Int32Array(n),
-    gs: new Map(), gs0: new Map(), glob0: { n: 0, ok: 0 }, glob: { n: 0, ok: 0, ema: 0.65 }, attempts: [], seen: 0, lastTs: 0, cal: { u: [], s: [] }, _cal: null,
+    gs: new Map(), gs0: new Map(), glob0: { n: 0, ok: 0 }, glob: { n: 0, ok: 0, ema: 0.65 }, attempts: [], seen: 0, lastTs: 0, cal: { u: [], s: [] }, _cal: null, lms: 0, nms: 0,
   };
 }
 
@@ -159,20 +165,24 @@ export function applyAttempt(ctx, st, a, wantSample = false) {
   if (st.n[ix] === 0) L = clamp((priorCorrect(ctx, st, ix) - g) / (1 - g), 0.05, 0.9);
   else L = st.L[ix] * retr(st.S[ix], (t - st.last[ix]) / DAY);
   const Lpre = L;
-  L = ok ? (L * (1 - SLIP)) / (L * (1 - SLIP) + (1 - L) * g) : (L * SLIP) / (L * SLIP + (1 - L) * (1 - g));
+  // время ответа: z>0 — медленнее вашего обычного, z<0 — быстрее
+  let z = 0; const ms = a.ms || 0;
+  if (ms >= 800 && ms <= 120000) { const lm = Math.log(ms); z = st.nms >= 8 ? clamp((lm - st.lms) / 0.7, -1.5, 1.5) : 0; st.lms = st.nms ? st.lms + (lm - st.lms) * Math.max(0.03, 1 / (st.nms + 1)) : lm; st.nms++; }
+  const gE = clamp(g * Math.exp(PAR.lat * z), 0.02, 0.95), slE = clamp(PAR.slip * Math.exp(-PAR.lat * z), 0.01, 0.4);
+  L = ok ? (L * (1 - PAR.slip)) / (L * (1 - PAR.slip) + (1 - L) * gE) : (L * slE) / (L * slE + (1 - L) * (1 - g));
   // прогноз, который модель дала бы ПЕРЕД этим ответом: по нему потом калибруем модель под конкретного человека
-  { const pPred = st.n[ix] === 0 ? priorCorrect(ctx, st, ix) : g + (1 - g) * Lpre * (1 - SLIP), arr = st.n[ix] === 0 ? st.cal.u : st.cal.s;
+  { const pPred = st.n[ix] === 0 ? priorCorrect(ctx, st, ix) : g + (1 - g) * Lpre * (1 - PAR.slip), arr = st.n[ix] === 0 ? st.cal.u : st.cal.s;
     arr.push([logit(clamp(pPred, 0.02, 0.98)), ok]); if (arr.length > 2500) arr.shift(); st._cal = null; }
-  st.L[ix] = L + (1 - L) * LEARN;
+  st.L[ix] = L + (1 - L) * PAR.learn;
   if (st.n[ix] === 0) {
     // первый ответ на вопрос — несмещённая выборка из «ещё не виденных»: по ней оцениваем, как вы ответите на остальные новые
     for (const k of ctx.lkeys[ix]) { let g0 = st.gs0.get(k); if (!g0) { g0 = [0, 0]; st.gs0.set(k, g0); } g0[0] += ok; g0[1]++; }
     st.glob0.n++; st.glob0.ok += ok;
-    st.S[ix] = ok ? 1.5 : 0.3; st.D[ix] = ok ? 4.5 : 6; st.seen++;
+    st.S[ix] = ok ? PAR.s0 : 0.3; st.D[ix] = ok ? 4.5 : 6; st.seen++;
   } else {
     const dt = (t - st.last[ix]) / DAY, R = retr(st.S[ix], dt);
     if (ok) {
-      let gr = 1 + 1.3 * ((11 - st.D[ix]) / 10) * (1.6 - R);
+      let gr = 1 + 1.3 * PAR.gf * ((11 - st.D[ix]) / 10) * (1.6 - R);
       gr = Math.max(1.15, gr);
       if (dt < 1 / 48) gr = Math.min(gr, 1.15);
       st.S[ix] = Math.min(180, st.S[ix] * gr);
@@ -242,7 +252,7 @@ export function computeProbs(ctx, st, now, nn = null) {
   for (let ix = 0; ix < ctx.N; ix++) {
     const n = st.n[ix], g = 1 / ctx.units[ix].a.length;
     let p;
-    if (n > 0) p = g + (1 - g) * st.L[ix] * retr(st.S[ix], (now - st.last[ix]) / DAY) * (1 - SLIP);
+    if (n > 0) p = g + (1 - g) * st.L[ix] * retr(st.S[ix], (now - st.last[ix]) / DAY) * (1 - PAR.slip);
     else p = priorCorrect(ctx, st, ix);
     { const c = n > 0 ? cal.s : cal.u; p = sigm(c.a * logit(clamp(p, 0.02, 0.98)) + c.b); }
     if (lam > 0) p = (1 - lam) * p + lam * (1 - nn.model.predict(makeX(ctx, st, ix, now, 0)));
@@ -548,6 +558,33 @@ export function examReadiness(ctx, pc) {
     pass += all + one + two; errors += er.reduce((a, b) => a + b, 0);
   });
   return { pass: pass / T.length, errors: errors / T.length };
+}
+
+/** Подбор личных параметров по журналу: покоординатный поиск по сетке, цель — лог-потери прогноза ответа
+ *  на уже виденных вопросах + штраф за уход от типичных значений (мало данных → параметры почти не меняются). */
+const FIT_GRID = { fz: [0.5, 0.7, 1, 1.4, 2, 3, 4.5], slip: [0.03, 0.08, 0.15], learn: [0.15, 0.3, 0.5, 0.7], gf: [0.7, 1, 1.4, 2], s0: [1, 1.5, 2.5], lat: [0, 0.4, 0.8] };
+function fitLoss(ctx, log, par) {
+  setParams(par); const st = replay(ctx, log); let ll = 0;
+  for (const [x, y] of st.cal.s) { const p = clamp(sigm(x), 0.02, 0.98); ll -= Math.log(y ? p : 1 - p); }
+  for (const k in par) { const d = Math.log(par[k] / PAR_DEFAULT[k] || 1e-9); if (k === 'lat') { ll += 6 * par[k] * par[k]; } else ll += 10 * d * d; }
+  return [ll, st.cal.s.length];
+}
+export function fitParams(ctx, log, start = null) {
+  const keep = { ...PAR };
+  try {
+    let best = { ...PAR_DEFAULT, ...(start || {}) }, [cur, n] = fitLoss(ctx, log, best);
+    if (n < 150) return { par: { ...PAR_DEFAULT }, n, gain: 0 };
+    const base = cur;
+    for (let pass = 0; pass < 2; pass++) {
+      let moved = false;
+      for (const k of Object.keys(FIT_GRID)) for (const v of FIT_GRID[k]) {
+        if (v === best[k]) continue; const [l] = fitLoss(ctx, log, { ...best, [k]: v });
+        if (l < cur - 0.5) { cur = l; best = { ...best, [k]: v }; moved = true; }
+      }
+      if (!moved) break;
+    }
+    return { par: best, n, gain: (base - cur) / n };
+  } finally { setParams(keep); }
 }
 
 /** Диапазон шанса сдать (≈80%-й интервал). Учитывает неопределённость трёх уровней: ваш общий уровень,
